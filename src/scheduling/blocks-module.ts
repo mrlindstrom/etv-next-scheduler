@@ -215,8 +215,10 @@ function compileList(blocks: Block[], p: string, content: ContentDef[], pods: Re
     const grouped = b.inGuide !== false;
     if (grouped) playout.push({ op: "epg_group", value: true, title: b.title?.trim() || undefined });
     if (b.fill === "count") playout.push({ op: "count", content: key, count: Math.max(1, b.count ?? 1), fillerKind: grouped ? undefined : "postroll", fitMinutes: barrier > 0 && b.alignFit !== false ? barrier : undefined, stretchBreaks: b.stretchBreaks !== false });
-    // a chosen end-of-block filler also fills what's left of a "Play N minutes" block
-    else if (b.fill === "duration") playout.push({ op: "duration", content: key, duration: `${Math.max(1, b.minutes ?? 30)} minutes`, fallback: fallbackKey, tail: tailFrom && padKey ? padKey : undefined });
+    // a chosen end-of-block filler also fills what's left of a "Play N minutes" block;
+    // blocks have no fixed start times, so an item longer than the block plays whole
+    // and the clock alignment pads to the mark after it
+    else if (b.fill === "duration") playout.push({ op: "duration", content: key, duration: `${Math.max(1, b.minutes ?? 30)} minutes`, fallback: fallbackKey, tail: tailFrom && padKey ? padKey : undefined, runOver: true, lookahead: true, fitMinutes: barrier > 0 && b.alignFit !== false ? barrier : undefined, stretchBreaks: b.stretchBreaks !== false });
     else playout.push({ op: "pad_until", content: key, when: "00:00", tomorrow: true, flood: true, fillerKind: grouped ? undefined : "postroll" }); // flood to end of day
     if (b.preRoll) playout.push({ op: "pre_roll_off" });
 
@@ -258,7 +260,7 @@ const BLOCK_FIELDS: Field[] = [
       { type: "select", key: "fill", label: "How much", options: [{ value: "count", label: "Play N items" }, { value: "duration", label: "Play N minutes" }, { value: "flood", label: "Flood (fill the day)" }], default: "count" },
       { type: "number", key: "count", label: "How many items", default: 1, min: 1, showIf: { key: "fill", equals: "count" } },
       { type: "number", key: "minutes", label: "How many minutes", default: 30, min: 1, showIf: { key: "fill", equals: "duration" },
-        help: "Whole items play until the time is used up; the end-of-block filler below fills what's left." },
+        help: "Whole items play until the time is used up; the end-of-block filler below fills what's left. When the next item is too long for the time left, one of the next few that fits plays first and the longer one waits for the next block. An item longer than the block (an hour-long special in a half-hour block) plays whole, and the block then fills to the next clock mark." },
       { type: "text", key: "title", label: "Guide title (optional)" },
       {
         type: "select", key: "align", label: "Align block to clock", default: "0",

@@ -486,8 +486,33 @@ export class SchedulingEngine {
   }
 
   private async execDuration(ins: Extract<Instruction, { op: "duration" }>): Promise<void> {
-    const targetMs = this.nowMs + parseDurationMs(ins.duration);
-    await this.fillUntil(ins.content, targetMs, { fillerKind: ins.fillerKind }, ins.trim ?? false, ins.discardAttempts ?? 0, ins.breakSequence);
+    const lenMs = parseDurationMs(ins.duration);
+    const targetMs = this.nowMs + lenMs;
+    // An item longer than the whole duration can never fit, so it would stay at the
+    // head of the order and every later duration would play nothing but filler.
+    // runOver: play it whole and let the block run long (the next clock alignment
+    // pads to the following mark). Otherwise skip past it to items that can fit.
+    if (!ins.breakSequence) {
+      const e = await this.enumerator(ins.content);
+      if (!e.isEmpty && e.peek()!.durationMs > lenMs) {
+        if (ins.runOver) {
+          // like an aligned count: the item gets the slot to the first mark after it,
+          // with its mid-roll breaks budgeted (and optionally stretched) to end there
+          const item = e.next()!, prevSlot = this.slotEndMs, prevStretch = this.stretchUnitMs;
+          if (ins.fitMinutes) { this.slotEndMs = this.alignedSlotEnd(item, ins.fitMinutes); this.stretchUnitMs = ins.stretchBreaks ? ins.fitMinutes * 60_000 : null; }
+          try { await this.addContent(item, { fillerKind: ins.fillerKind, contentKey: ins.content }); }
+          finally { this.slotEndMs = prevSlot; this.stretchUnitMs = prevStretch; }
+          return;
+        }
+        for (let i = 0; i < 1000 && e.peek()!.durationMs > lenMs; i++) e.next();
+      }
+    }
+    // clock-aligned: mid-roll breaks are budgeted to the mark the block pads to,
+    // so an item that fits can't be pushed past it by its own breaks
+    const prevSlot = this.slotEndMs;
+    if (ins.fitMinutes) this.slotEndMs = nextMinuteBoundary(targetMs - 1, ins.fitMinutes, this.opts.tz);
+    try { await this.fillUntil(ins.content, targetMs, { fillerKind: ins.fillerKind }, ins.trim ?? false, ins.discardAttempts ?? 0, ins.breakSequence, false, ins.lookahead); }
+    finally { this.slotEndMs = prevSlot; }
     // tail filler (legacy TailFiller): whole items for what's left, with no mid-roll
     // breaks inside them; trimmed to the end when there's no fallback to cover the rest
     if (ins.tail && targetMs - this.nowMs >= 1000 && !this.done()) {
@@ -562,7 +587,7 @@ export class SchedulingEngine {
    *  Never advances the clock past the content it actually placed — leaving the
    *  clock short (rather than jumping to target) avoids dead air; the following
    *  instruction just continues from where content ended. */
-  private async fillUntil(content: string, targetMs: number, opts: AddOpts, trim: boolean, discard: number, breakSequence?: string, runOver = false): Promise<void> {
+  private async fillUntil(content: string, targetMs: number, opts: AddOpts, trim: boolean, discard: number, breakSequence?: string, runOver = false, lookahead = false): Promise<void> {
     const e = await this.enumerator(content);
     if (e.isEmpty) return; // nothing to fill with -> do not create dead air
     // With a break sequence (a block of short cartoons + ads) we let the LAST item
@@ -578,6 +603,13 @@ export class SchedulingEngine {
         // try to find a shorter item first (discard attempts)
         let tries = 0; let fit = false;
         while (tries < discard) { e.next(); const cand = e.peek()!; tries++; if (cand.durationMs <= remaining) { item = cand; fit = true; break; } }
+        // lookahead: air one of the next few that fits the time left, keeping the
+        // long one next in line (as pack mode does) instead of ending on filler
+        if (!fit && lookahead) {
+          let k = 1;
+          while (k <= PACK_LOOKAHEAD && (e.peekAt(k)?.durationMs ?? Infinity) > remaining) k++;
+          if (k <= PACK_LOOKAHEAD && e.peekAt(k)) { e.promote(k); item = e.peek()!; fit = true; }
+        }
         if (!fit) {
           if (trim) { const chosen = e.next()!; await this.addSimple(chosen, 0, remaining, { ...opts, contentKey: content }); }
           break; // stop: no room and not trimming
