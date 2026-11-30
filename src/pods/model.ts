@@ -61,7 +61,7 @@ export interface FillerPodConfig {
 
 export interface ShowPodMidRoll {
   breakPodId: string;                 // which Break pod to insert
-  mode: "chapters" | "interval" | "count";
+  mode: "chapters" | "interval" | "count" | "chapters_interval"; // chapters_interval: chapters, topped up every `interval`
   interval?: string;                  // interval mode: e.g. "8 minutes"
   breaks?: number;                    // max number of breaks
   minSegment?: string;                // don't cut a segment shorter than this

@@ -20,7 +20,8 @@ interface Block {
   align?: string;                  // clock barrier in minutes ("0" = off, "30", …)
   fillerLibraries?: string[];      // local libraries: mid-roll breaks + end padding
   ads?: boolean;                   // insert mid-roll breaks
-  adMode?: "interval" | "count" | "chapters";
+  // chapters_interval: chapter marks, topped up every adInterval minutes where a show has none or too few
+  adMode?: "interval" | "count" | "chapters" | "chapters_interval";
   adInterval?: number;             // minutes between breaks (interval)
   adBreaks?: number;               // number of breaks (count)
   adTarget?: number;               // target break length, minutes
@@ -190,7 +191,7 @@ function compileList(blocks: Block[], p: string, content: ContentDef[], pods: Re
       pods[podKey] = b.adCount
         ? { key: podKey, slots: [{ content: adKey, count: Math.max(1, b.adCount), fillerKind: "midroll" }] }
         : { key: podKey, target: `${b.adTarget ?? 2} minutes`, slots: [{ content: adKey, fill: true, fillerKind: "midroll" }] };
-      playout.push({ op: "mid_roll", enabled: true, pod: podKey, mode: b.adMode || "interval", interval: `${b.adInterval ?? 15} minutes`, breaks: b.adBreaks ?? 2 }); // defaults match the form's
+      playout.push({ op: "mid_roll", enabled: true, pod: podKey, ...breakMode(b.adMode || "interval"), interval: `${b.adInterval ?? 15} minutes`, breaks: b.adBreaks ?? 2 }); // defaults match the form's
     } else {
       playout.push({ op: "mid_roll", enabled: false });
     }
@@ -243,6 +244,11 @@ function compileList(blocks: Block[], p: string, content: ContentDef[], pods: Re
   return playout;
 }
 
+/** a break-spacing choice as the engine's mid-roll mode (chapters_interval = chapters, topped up on the clock) */
+export function breakMode(m: string): { mode: "interval" | "count" | "chapters"; fallback?: "interval" } {
+  return m === "chapters_interval" ? { mode: "chapters", fallback: "interval" } : { mode: m as "interval" | "count" | "chapters" };
+}
+
 const BLOCK_FIELDS: Field[] = [
       { type: "select", key: "source", label: "Content from", options: [{ value: "search", label: "Search query" }, { value: "collection", label: "Collection" }], default: "search" },
       { type: "query", key: "content", label: "Search query", placeholder: 'type:episode AND show_title:"Rugrats"', help: "A search query — test it on the Browse tab.", showIf: { key: "source", equals: "search" } },
@@ -269,9 +275,9 @@ const BLOCK_FIELDS: Field[] = [
       },
       { type: "libraries", key: "fillerLibraries", label: "Filler libraries", help: "Local libraries used for mid-roll breaks and clock-alignment padding (commercials, bumpers, promos). Pick one or more." },
       { type: "checkbox", key: "ads", label: "Insert mid-roll ad breaks" },
-      { type: "select", key: "adMode", label: "Break spacing", options: [{ value: "interval", label: "Every N minutes" }, { value: "count", label: "N breaks per half hour of show" }, { value: "chapters", label: "At chapter marks" }], default: "interval", showIf: { key: "ads", equals: true as any },
-        help: "Chapter marks put breaks where the show's own act breaks are; a show without chapter marks plays without breaks." },
-      { type: "number", key: "adInterval", label: "Minutes between breaks", default: 15, min: 1, showIf: [{ key: "ads", equals: true as any }, { key: "adMode", equals: "interval" }] },
+      { type: "select", key: "adMode", label: "Break spacing", options: [{ value: "interval", label: "Every N minutes" }, { value: "count", label: "N breaks per half hour of show" }, { value: "chapters", label: "At chapter marks" }, { value: "chapters_interval", label: "At chapter marks, or every N minutes where there aren't enough" }], default: "interval", showIf: { key: "ads", equals: true as any },
+        help: "Chapter marks put breaks where the show's own act breaks are; a show without chapter marks plays without breaks. With \"or every N minutes\", a show with no chapter marks gets a break every N minutes, and a long stretch between chapter marks gets extra breaks spread through it." },
+      { type: "number", key: "adInterval", label: "Minutes between breaks", default: 15, min: 1, showIf: [{ key: "ads", equals: true as any }, { key: "adMode", equals: ["interval", "chapters_interval"] }] },
       { type: "number", key: "adBreaks", label: "Breaks per half hour of show", default: 2, min: 1, showIf: [{ key: "ads", equals: true as any }, { key: "adMode", equals: "count" }], help: "A ~22-minute show gets this many breaks, a ~44-minute show twice as many, a 90-minute movie three times." },
       { type: "number", key: "adTarget", label: "Break length (minutes)", default: 2, min: 1, showIf: { key: "ads", equals: true as any } },
       { type: "collection", key: "adCollection", label: "Mid-roll filler collection (optional)", help: "Fill breaks from this collection instead of the filler libraries.", showIf: { key: "ads", equals: true as any } },

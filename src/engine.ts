@@ -653,6 +653,19 @@ export class SchedulingEngine {
       return [];
     };
     pts = strategy(mr.mode);
+    if (mr.mode === "chapters" && mr.fallback === "interval" && pts.length > 0 && mr.intervalMs && mr.intervalMs > 0) {
+      // Chapters, topped up on the clock: a stretch between chapter breaks (or before the
+      // first / after the last) that's well over the interval gets extra breaks spaced
+      // evenly through it, so a file with only a stray chapter or two still gets its breaks.
+      const anchors = [0, ...pts.filter((p) => p >= guard && p <= dur - guard).sort((a, b) => a - b), dur];
+      const extra: number[] = [];
+      for (let i = 1; i < anchors.length; i++) {
+        const gap = anchors[i] - anchors[i - 1];
+        const k = Math.round(gap / mr.intervalMs) - 1; // breaks this stretch should have inside it
+        for (let j = 1; j <= k; j++) extra.push(Math.round(anchors[i - 1] + (gap * j) / (k + 1)));
+      }
+      pts = [...pts, ...extra];
+    }
     if (pts.length === 0 && mr.mode === "chapters" && mr.fallback !== "none") pts = strategy(mr.fallback);
     // enforce min segment from start/end and between consecutive breaks
     const kept: number[] = [];

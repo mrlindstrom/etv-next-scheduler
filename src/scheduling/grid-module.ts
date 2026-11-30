@@ -16,7 +16,8 @@ import type { ContentDef, DateRange, DateSpec, Daypart, Instruction, PlayoutDoc,
 import type { SchedulingModule, ModuleSummary } from "./module.js";
 import { parseCollectionRef } from "../collection-ref.js";
 import { stationIdContent, type StationOptions } from "./station.js";
-import { holidayDate } from "../holidays.js";
+import { holidayDate } from "../holidays.js";
+import { breakMode } from "./blocks-module.js";
 
 export const SLOT_MIN = 30; // grid granularity
 
@@ -35,7 +36,7 @@ export interface GridSeason { id: string; name: string; from?: string; to?: stri
 /** A pre-emption: either on fixed dates ("YYYY-MM-DD"), or every year on a named
  *  holiday (e.g. "thanksgiving", "hanukkah") for `days` days starting that day. */
 export interface GridEvent { id: string; name: string; dateFrom?: string; dateTo?: string; holiday?: string; days?: number; from?: string; to?: string; program: string }
-export interface GridBreaks { enabled?: boolean; mode?: "count" | "interval" | "chapters"; breaks?: number; interval?: number; target?: number; adTags?: NonNullable<ContentDef["tags"]> /* breaks: only filler matching a rule (a tag, or a path of tags all on the item) */ }
+export interface GridBreaks { enabled?: boolean; mode?: "count" | "interval" | "chapters" | "chapters_interval"; breaks?: number; interval?: number; target?: number; adTags?: NonNullable<ContentDef["tags"]> /* breaks: only filler matching a rule (a tag, or a path of tags all on the item) */ }
 export interface GridConfig extends StationOptions {
   programs: GridProgram[];
   seasons: GridSeason[];
@@ -145,7 +146,7 @@ export function compileGrid(cfg: GridConfig): PlayoutDoc {
     const items: Instruction[] = [...overlays.map((o): Instruction => ({ op: "graphics_on", element: o })), { op: "epg_group", value: true }];
     const withBreaks = breaksOn && p.breaks !== "off";
     items.push(withBreaks
-      ? { op: "mid_roll", enabled: true, pod: "GRID_BREAK", mode: br.mode ?? "count", interval: `${br.interval ?? 8} minutes`, breaks: br.breaks ?? 2 }
+      ? { op: "mid_roll", enabled: true, pod: "GRID_BREAK", ...breakMode(br.mode ?? "count"), interval: `${br.interval ?? 8} minutes`, breaks: br.breaks ?? 2 }
       : { op: "mid_roll", enabled: false });
     items.push({ op: "count", content: `P_${key(p.id)}`, count: 1, fitMinutes: SLOT_MIN });
     items.push({ op: "mid_roll", enabled: false });

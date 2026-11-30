@@ -320,10 +320,10 @@ export function Pods() {
                       </label>
                       <label>When
                         <select value={draft.config.midRoll.mode} onChange={(e) => patchCfg({ midRoll: { ...draft.config.midRoll, mode: e.target.value } })}>
-                          <option value="interval">Every N minutes</option><option value="chapters">At chapters</option><option value="count">N breaks per half hour</option>
+                          <option value="interval">Every N minutes</option><option value="chapters">At chapters</option><option value="chapters_interval">At chapters, or every N minutes where there aren't enough</option><option value="count">N breaks per half hour</option>
                         </select>
                       </label>
-                      {draft.config.midRoll.mode === "interval" && <label>Interval<input value={draft.config.midRoll.interval ?? ""} placeholder="8 minutes" onChange={(e) => patchCfg({ midRoll: { ...draft.config.midRoll, interval: e.target.value } })} /></label>}
+                      {(draft.config.midRoll.mode === "interval" || draft.config.midRoll.mode === "chapters_interval") && <label>Interval<input value={draft.config.midRoll.interval ?? ""} placeholder="8 minutes" onChange={(e) => patchCfg({ midRoll: { ...draft.config.midRoll, interval: e.target.value } })} /></label>}
                       <label>Max breaks<input type="number" value={draft.config.midRoll.breaks ?? ""} onChange={(e) => patchCfg({ midRoll: { ...draft.config.midRoll, breaks: e.target.value === "" ? undefined : Number(e.target.value) } })} /></label>
                     </div>
                   )}

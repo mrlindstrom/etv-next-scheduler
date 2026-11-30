@@ -195,8 +195,10 @@ export class Compiler {
       const m = c.midRoll!;
       if (m.expression) mr.expression = m.expression;
       else {
-        mr.mode = m.mode ?? "chapters";
-        if (m.mode === "interval" && m.interval) mr.interval = m.interval;
+        // chapters_interval: chapter marks, topped up every `interval` where a show has none or too few
+        mr.mode = m.mode === "chapters_interval" ? "chapters" : m.mode ?? "chapters";
+        if (m.mode === "chapters_interval") mr.fallback = "interval";
+        if ((m.mode === "interval" || m.mode === "chapters_interval") && m.interval) mr.interval = m.interval;
         if (m.breaks) mr.breaks = m.breaks;
       }
       if (m.minSegment) mr.min_segment = m.minSegment;
