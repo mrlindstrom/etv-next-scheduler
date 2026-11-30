@@ -70,6 +70,7 @@ export function Preview() {
           </div>
         </>
       )}
+      {!channel && <p className="muted">Pick a channel to see its schedule. Only channels that have been built have something to show.</p>}
       {!view && channel && <p className="muted">No built windows for this channel yet — build it on the Build page.</p>}
     </section>
   );

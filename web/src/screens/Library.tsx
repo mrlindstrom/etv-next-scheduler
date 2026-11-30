@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { SearchIndexCard } from "./SearchIndexCard.js";
+import { navigate } from "../nav.js";
 import { api, type LibraryStatus, type SourceInfo, type LibraryInfo, type TrashItem, type ScanJob, type SourceConnection, type LibraryPath, type PathReplacement } from "../api.js";
 
 export function Library() {
@@ -218,7 +219,7 @@ export function Library() {
     <section className="screen">
       <h1>Library</h1>
       <p className="muted">
-        Your media, kept in this app's own <code>library.sqlite</code>. Local folders stay current with <b>Scan</b>; Plex, Jellyfin
+        Your media, indexed by this app. Local folders stay current with <b>Scan</b>; Plex, Jellyfin
         and Emby libraries sync from their source. New and changed files are added; missing files are flagged, never auto-deleted.
       </p>
 
@@ -234,7 +235,7 @@ export function Library() {
         </div>
       </div>
       {!legacyImport && !job?.running && status?.source && (
-        <p className="muted" style={{ marginTop: 14, fontSize: 13 }}>ErsatzTV legacy import is turned off (migration finished). Turn it back on on the Settings page if you need to re-import.</p>
+        <p className="muted" style={{ marginTop: 14, fontSize: 13 }}>ErsatzTV legacy import is turned off (migration finished). To import again, turn it back on under <a href="/settings" onClick={(e) => { e.preventDefault(); navigate("settings"); }}>Settings</a>.</p>
       )}
       {legacyImport && !job?.running && !status?.source && (
         <p className="muted" style={{ marginTop: 14, fontSize: 13 }}>Coming from ErsatzTV legacy? Set its database path on the Settings page to import your library from it.</p>
@@ -322,10 +323,12 @@ export function Library() {
               {remoteSources.map((s) => {
                 const on = libraries.filter((l) => l.sourceId === s.id && l.enabled).length;
                 const total = libraries.filter((l) => l.sourceId === s.id).length;
+                const inUse = libraries.filter((l) => l.sourceId === s.id && l.enabled).reduce((n, l) => n + l.present, 0);
+                const offItems = libraries.filter((l) => l.sourceId === s.id && !l.enabled).reduce((n, l) => n + l.present, 0);
                 return (
                   <tr key={`s${s.id}`} className="clickable" onClick={() => openSource(s.id)}>
                     <td><span className={`badge ${s.type}`}>{s.type}</span></td><td>{s.name}</td>
-                    <td>{on} / {total} libraries{on < total && <span className="muted"> · {total - on} off</span>}</td><td>{s.items.toLocaleString()}</td>
+                    <td>{on} / {total} libraries{on < total && <span className="muted"> · {total - on} off</span>}</td><td>{inUse.toLocaleString()}{offItems > 0 && <span className="muted" title="Kept in the library but left out of scheduling"> · {offItems.toLocaleString()} in libraries turned off</span>}</td>
                   </tr>
                 );
               })}
@@ -466,7 +469,7 @@ export function Library() {
           )}
 
           {tab === "trash" && <>
-          <p className="muted">Items whose files are gone are flagged, never auto-deleted (matching ErsatzTV). Review, then empty manually.</p>
+          <p className="muted">Items whose files are gone are flagged here instead of being removed (like ErsatzTV), so a disconnected drive doesn't wipe your library. Emptying the trash removes them from this app's library only; no files are touched.</p>
           {trash.total > 0 && (
             <>
               <div className="actions"><button className="danger" onClick={doEmptyTrash}>Empty trash ({trash.total})</button></div>

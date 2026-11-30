@@ -196,6 +196,10 @@ code { background: var(--input); border: 1px solid var(--line); padding: 1px 5px
 .lib-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 2px 12px; max-height: 160px; overflow: auto; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #0e141f; }
 .lib-checks .switch { font-size: 13px; }
 .list-field { margin-top: 6px; }
+/* module forms: two columns where there's room; lists and tick-box grids span both */
+.schema-form { max-width: 1000px; display: grid; grid-template-columns: repeat(auto-fit, minmax(max(300px, calc((100% - 18px) / 2)), 1fr)); gap: 14px 18px; align-items: start; }
+.schema-form > div > label { width: 100%; }
+.schema-form > .sf-wide { grid-column: 1 / -1; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .spinner { display:inline-block; width:12px; height:12px; border:2px solid var(--line); border-top-color: var(--accent); border-radius:50%; animation: spin .7s linear infinite; vertical-align:-2px; }
 .scanning-inline { display:inline-flex; align-items:center; gap:6px; color: var(--accent); font-size:12px; white-space:nowrap; }

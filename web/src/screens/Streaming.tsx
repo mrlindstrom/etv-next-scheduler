@@ -250,7 +250,7 @@ export function Streaming() {
           Behind a reverse proxy, enter the public address (e.g. <code>https://tv.example.com</code>) and have the proxy forward
           only <code>/logos/</code> and <code>/art/</code> on it to this scheduler — not the whole app, which has no login. Apply after changing.
         </p>
-        <p className="muted" style={{ fontSize: 12, marginTop: 2 }}>Where next writes transcoded HLS segments. Use an absolute path to a ramdisk (e.g. <code>/dev/shm/etv</code> on Linux, or a RAM-disk drive on Windows) to avoid churning your NVMe. Relative paths resolve under the runtime folder. Click Apply after changing.</p>
+        <p className="muted" style={{ fontSize: 12, marginTop: 2 }}><b>Segment output folder:</b> where ErsatzTV next writes the video it's streaming. Use an absolute path to a ramdisk (e.g. <code>/dev/shm/etv</code> on Linux, or a RAM-disk drive on Windows) to avoid churning your NVMe. Relative paths resolve under the runtime folder. Click Apply after changing.</p>
       </div>
 
       <h2>FFmpeg</h2>
@@ -264,11 +264,21 @@ export function Streaming() {
       </>}
 
       {tab === "av" && <>
+      <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+        Every channel is converted to this one format as it streams, so TV apps always get the same picture size and sound.
+        Click <b>Apply</b> and restart ErsatzTV next for a change to take effect.
+      </p>
       <div className="form" style={{ marginTop: 0 }}>
         <div className="row">
           <label>Width<input type="number" value={cfg.video.width} onChange={(e) => setV({ width: num(e) })} /></label>
           <label>Height<input type="number" value={cfg.video.height} onChange={(e) => setV({ height: num(e) })} /></label>
-          <label>Video codec<input value={cfg.video.codec} onChange={(e) => setV({ codec: e.target.value })} /></label>
+          <label>Video codec
+            <select value={cfg.video.codec} onChange={(e) => setV({ codec: e.target.value })}>
+              <option value="h264">H.264</option>
+              <option value="hevc">HEVC (H.265)</option>
+              {!["h264", "hevc"].includes(cfg.video.codec) && <option value={cfg.video.codec}>{cfg.video.codec}</option>}
+            </select>
+          </label>
           <label>Video kbps<input type="number" value={cfg.video.bitrateKbps} onChange={(e) => setV({ bitrateKbps: num(e) })} /></label>
         </div>
         <div className="row">
@@ -298,13 +308,28 @@ export function Streaming() {
           </label>
         </div>
         <div className="row">
-          <label>Audio codec<input value={cfg.audio.codec} onChange={(e) => setA({ codec: e.target.value })} /></label>
+          <label>Audio codec
+            <select value={cfg.audio.codec} onChange={(e) => setA({ codec: e.target.value })}>
+              <option value="aac">AAC</option>
+              <option value="ac3">AC-3</option>
+              {!["aac", "ac3"].includes(cfg.audio.codec) && <option value={cfg.audio.codec}>{cfg.audio.codec}</option>}
+            </select>
+          </label>
           <label>Audio kbps<input type="number" value={cfg.audio.bitrateKbps} onChange={(e) => setA({ bitrateKbps: num(e) })} /></label>
           <label>Channels<input type="number" value={cfg.audio.channels} onChange={(e) => setA({ channels: num(e) })} /></label>
           <label className="switch" style={{ alignSelf: "end", paddingBottom: 8 }}>
             <input type="checkbox" checked={cfg.audio.normalizeLoudness} onChange={(e) => setA({ normalizeLoudness: e.target.checked })} /> Normalize loudness
           </label>
         </div>
+        <ul className="muted" style={{ fontSize: 12, margin: "0 0 0 18px", padding: 0, lineHeight: 1.6 }}>
+          <li><b>Width / height:</b> the picture size every channel is sent at, e.g. 1920 × 1080 (1080p) or 1280 × 720 (720p).</li>
+          <li><b>Video kbps:</b> how much data a second of picture uses. Higher looks better but needs more network; 2000–4000 suits 720p, 4000–8000 suits 1080p.</li>
+          <li><b>Codecs:</b> H.264 video and AAC audio play on everything. HEVC needs about half the data for the same picture but only newer TVs and apps play it; AC-3 (Dolby Digital) suits surround sound.</li>
+          <li><b>Hardware acceleration:</b> lets the graphics card do the converting, which saves a lot of processor time. Check what works on this machine under Troubleshooting → System.</li>
+          <li><b>HDR→SDR tonemap:</b> how HDR (4K, Dolby Vision) videos are turned into normal colours for ordinary TVs. Linear is safe; Hable and Mobius keep more detail in bright areas.</li>
+          <li><b>Other shapes:</b> what happens when a video isn't the shape set above, e.g. a 4:3 cartoon on a widescreen channel. Each channel can pick its own on the Channels page.</li>
+          <li><b>Normalize loudness:</b> evens out the volume between shows and commercials.</li>
+        </ul>
       </div>
       <h2>Fallback picture</h2>
       <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>The default for every channel; a channel can pick its own under Channels → Channel settings.</p>
@@ -315,12 +340,10 @@ export function Streaming() {
 
       {tab === "upnext" && <>
       <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
-        Master switch for the animated “coming up next” card shown at the start of each final break, using
-        next’s graphics engine (a live canvas overlay). It lists the next {cfg.upNext.count} programme{cfg.upNext.count === 1 ? "" : "s"} with
-        time-only stamps from that channel’s guide. Each element is a separate graphics layer that next fades in one at
-        a time (native timing), then all fade out. Pick the <b>design per channel</b> (or turn it off) on the Channels
-        screen. Rebuild playouts after enabling. Needs an ErsatzTV next build with multi-layer graphics (schema 0.0.3+);
-        card art is rendered to PNG layers via <code>@resvg/resvg-js</code>.
+        Turns the animated “coming up next” card on or off for every channel. It plays at the start of the last break
+        before a show and lists the next {cfg.upNext.count} programme{cfg.upNext.count === 1 ? "" : "s"} with their start times, from the
+        channel's guide. Pick each channel's design (or turn the card off for one channel) under Channels → Channel settings.
+        Rebuild the channels after turning this on.
       </p>
       <div className="form">
         <div className="row">
@@ -490,8 +513,9 @@ export function Streaming() {
       </>}
 
       <div className="actions sticky-actions">
-        <button className="primary" onClick={apply} title="Save, then write lineup.json and every channel's config.json">Apply (write lineup + configs)</button>
+        <button className="primary" onClick={apply} title="Save, then write lineup.json and every channel's config.json">Apply</button>
         <button onClick={save}>Save settings</button>
+        <span className="muted" style={{ fontSize: 12 }}><b>Apply</b> saves and hands the settings to ErsatzTV next (restart it to load them); <b>Save settings</b> only stores them here.</span>
         {msg && <span className="ok">{msg}</span>}
       </div>
       {result && <p className="muted">Wrote <code>{result.lineup}</code>{result.skipped.length ? ` · removed ${result.skipped.length} stale config(s)` : ""}. If “Keep ErsatzTV next running” is on, use the <b>Restart</b> button above to load the new lineup.</p>}

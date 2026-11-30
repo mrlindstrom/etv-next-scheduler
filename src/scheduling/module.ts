@@ -9,7 +9,9 @@
 import type { PlayoutDoc } from "../yaml.js";
 
 /** Show a field only when another field in the same group equals a value. */
-export interface ShowIf { key: string; equals: string | string[]; }
+export interface ShowIfOne { key: string; equals: string | boolean | (string | boolean)[]; }
+/** Several conditions (an array) must all hold. An unset field counts as its default. */
+export type ShowIf = ShowIfOne | ShowIfOne[];
 
 /** A single web-UI form field a module exposes. The frontend renders these. */
 export type Field =

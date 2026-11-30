@@ -58,7 +58,9 @@ export interface OverlayPictures { dir: string; isDefault: boolean; files: Overl
 export interface OverlayFonts { families: string[]; added: { file: string; families: string[] }[]; dir: string }
 
 export interface ChannelSummary { name: string; file: string; mode?: string; valid: boolean; error?: string; meta?: ChannelMeta; contentDefs?: number; sequences?: number; pods?: number; dayparts?: number; blocks?: number; alternates?: number; repeats?: boolean; ads?: number; }
-export interface ShowIf { key: string; equals: string | string[]; }
+export interface ShowIfOne { key: string; equals: string | boolean | (string | boolean)[]; }
+/** Several conditions (an array) must all hold. An unset field counts as its default. */
+export type ShowIf = ShowIfOne | ShowIfOne[];
 export type SchemaField =
   | { type: "text" | "textarea" | "query"; key: string; label: string; help?: string; placeholder?: string; default?: string; showIf?: ShowIf }
   | { type: "number"; key: string; label: string; help?: string; default?: number; min?: number; max?: number; showIf?: ShowIf }

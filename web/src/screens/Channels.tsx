@@ -32,8 +32,20 @@ type ChannelSort = "number" | "name";
 const SORT_KEY = "channels.sort";
 const readSort = (): ChannelSort => { try { return localStorage.getItem(SORT_KEY) === "name" ? "name" : "number"; } catch { return "number"; } };
 
+/** each scheduling kind's short tag in the channel list, and its tooltip */
+const MODE_NAMES: Record<string, [string, string]> = {
+  schedule: ["Blocks", "Block schedule: a list of blocks that loops to fill the day"],
+  grid: ["Grid", "Weekly grid: shows at set times on set days"],
+  movies: ["Movies", "Movie channel"],
+  pods: ["Pods", "Pod schedule: shows wrapped with their breaks and bumpers"],
+  yaml: ["YAML", "Legacy-style YAML playout, edited as text"],
+  timeshift: ["Time-shift", "A delayed copy of another channel"],
+  remote: ["Live", "Relays a live stream from another server"],
+};
+
 export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } = {}) {
   const [list, setList] = useState<ChannelSummary[]>([]);
+  const [listLoaded, setListLoaded] = useState(false);
   const [modules, setModules] = useState<SchedulingModuleInfo[]>([]);
   const [sel, setSel] = useState<string | null>(null);
   const [editor, setEditor] = useState<"yaml" | "form" | "pods" | "grid">("yaml");
@@ -93,7 +105,7 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
 
   // returns the fresh list too: callers that open a channel right after must read
   // its settings from this, not from `list` (state still holds the old list then)
-  const refresh = (): Promise<ChannelSummary[]> => api.channels().then((l) => { setList(l); return l; }).catch(() => { setList([]); return []; });
+  const refresh = (): Promise<ChannelSummary[]> => api.channels().then((l) => { setList(l); return l; }).catch(() => { setList([]); return [] as ChannelSummary[]; }).finally(() => setListLoaded(true));
   useEffect(() => {
     refresh();
     api.schedulingModules().then(setModules).catch(() => {});
@@ -256,7 +268,8 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
             <div className="actions"><button className="primary" onClick={create} disabled={!newCh.name.trim()}>Create</button></div>
           </div>
         )}
-        {list.length === 0 && !creating && <p className="muted">No channels yet. {legacyImport ? <><button onClick={() => { setImporting(true); setSel(null); }}>Import from ErsatzTV legacy…</button> or create</> : "Create"} one with + New.</p>}
+        {!listLoaded && <p className="muted">Loading channels…</p>}
+        {listLoaded && list.length === 0 && !creating && <p className="muted">No channels yet. {legacyImport ? <><button onClick={() => { setImporting(true); setSel(null); }}>Import from ErsatzTV legacy…</button> or create</> : "Create"} one with + New.</p>}
         {needsPublish && (
           <div className="meta-card" style={{ fontSize: 12, marginBottom: 8 }}>
             Channel number/lineup changes reach ErsatzTV next when the lineup is published (the guide lists channels in number order).
@@ -319,13 +332,13 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
         <ul className="channel-list">
           {sorted.filter((c) => !filter || c.name.toLowerCase().includes(filter.toLowerCase()) || (c.meta?.number ?? "").startsWith(filter)).map((c) => (
             <li key={c.name} className={sel === c.name ? "active" : ""} onClick={() => { setImporting(false); open(c.name); }}>
-              <span className={`dot ${c.valid ? "ok" : "err"}`} />
+              <span className={`dot ${c.valid ? "ok" : "err"}`} title={c.valid ? "Schedule is OK" : `Schedule has a problem${c.error ? `: ${c.error}` : ""}`} />
               <span className="chnum" style={sharedWith(c).length ? { color: "var(--err, #ef4444)", fontWeight: 700 } : undefined} title={sharedWith(c).length ? `Also used by ${sharedWith(c).join(", ")}` : undefined}>{c.meta?.number}{sharedWith(c).length ? " ⚠" : ""}</span>
               <span style={{ width: 22, height: 22, flex: "0 0 22px", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
                 {logoSrc(c.meta?.logo) && <img src={logoSrc(c.meta?.logo)} alt="" loading="lazy" style={{ maxWidth: 22, maxHeight: 22, objectFit: "contain" }} />}
               </span>
               <span className="name">{c.name}</span>
-              <span className="meta">{c.mode === "schedule" ? "blocks" : c.mode}</span>
+              <span className="meta" title={MODE_NAMES[c.mode ?? ""]?.[1]}>{MODE_NAMES[c.mode ?? ""]?.[0] ?? c.mode}</span>
               {c.meta && !c.meta.enabled && <span className="meta">disabled</span>}
             </li>
           ))}
@@ -504,7 +517,7 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
                     <p className="muted" style={{ fontSize: 12, margin: "6px 0" }}>
                       {meta.logoGenerated && <><b>This logo shows the channel name</b> because the channel has no logo of its own. Upload one to replace it. </>}
                       Shown next to the channel in TV apps' channel lists and guides. A square PNG with a transparent background looks best.
-                      Uploading saves right away; publish the lineup for TV apps to pick it up.
+                      Uploading saves right away; click <b>Apply</b> on the Streaming page for TV apps to pick it up.
                     </p>
                     <details>
                       <summary className="muted" style={{ fontSize: 12, cursor: "pointer" }}>Use a web address instead</summary>

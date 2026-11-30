@@ -64,6 +64,15 @@ interface Alternate {
 interface ScheduleConfig extends StationOptions { blocks: Block[]; alternates?: Alternate[]; }
 
 const ORDERS = ["shuffle", "chronological", "random", "season_episode", "shuffle_in_order", "multi_episode_shuffle"];
+/** what each order does (resolver.ts), for the form */
+const ORDER_LABELS: Record<string, string> = {
+  shuffle: "Shuffle: a new order each time through, whole shows take turns",
+  chronological: "In order: season and episode, or by date",
+  random: "Random: a new order each time through",
+  season_episode: "Season and episode (same as In order)",
+  shuffle_in_order: "Shuffled once: the same shuffled order every time",
+  multi_episode_shuffle: "Multi-episode shuffle (same as Shuffled once)",
+};
 const quote = (n: string) => `"${String(n).replace(/"/g, "")}"`;
 const fillLibsQuery = (libs: string[]) => libs.map(quote).join(" OR ");
 
@@ -238,10 +247,12 @@ const BLOCK_FIELDS: Field[] = [
       { type: "select", key: "source", label: "Content from", options: [{ value: "search", label: "Search query" }, { value: "collection", label: "Collection" }], default: "search" },
       { type: "query", key: "content", label: "Search query", placeholder: 'type:episode AND show_title:"Rugrats"', help: "A search query — test it on the Browse tab.", showIf: { key: "source", equals: "search" } },
       { type: "collection", key: "content", label: "Collection", help: "Pick a collection; the tag shows its type (manual / smart / multi / playlist).", showIf: { key: "source", equals: "collection" } },
-      { type: "select", key: "order", label: "Play order", options: ORDERS.map((o) => ({ value: o, label: o.replace(/_/g, " ") })), default: "shuffle" },
+      { type: "select", key: "order", label: "Play order", options: ORDERS.map((o) => ({ value: o, label: ORDER_LABELS[o] ?? o })), default: "shuffle",
+        help: "Each order keeps its place from one build to the next. When the content is whole shows, Shuffle deals one episode from each show in turn, so a show with 300 episodes airs as often as one with 13." },
       { type: "select", key: "fill", label: "How much", options: [{ value: "count", label: "Play N items" }, { value: "duration", label: "Play N minutes" }, { value: "flood", label: "Flood (fill the day)" }], default: "count" },
-      { type: "number", key: "count", label: "N items (for 'Play N items')", default: 1, min: 1 },
-      { type: "number", key: "minutes", label: "N minutes (for 'Play N minutes')", default: 30, min: 1 },
+      { type: "number", key: "count", label: "How many items", default: 1, min: 1, showIf: { key: "fill", equals: "count" } },
+      { type: "number", key: "minutes", label: "How many minutes", default: 30, min: 1, showIf: { key: "fill", equals: "duration" },
+        help: "Whole items play until the time is used up; the end-of-block filler below fills what's left." },
       { type: "text", key: "title", label: "Guide title (optional)" },
       {
         type: "select", key: "align", label: "Align block to clock", default: "0",
@@ -258,21 +269,22 @@ const BLOCK_FIELDS: Field[] = [
       },
       { type: "libraries", key: "fillerLibraries", label: "Filler libraries", help: "Local libraries used for mid-roll breaks and clock-alignment padding (commercials, bumpers, promos). Pick one or more." },
       { type: "checkbox", key: "ads", label: "Insert mid-roll ad breaks" },
-      { type: "select", key: "adMode", label: "Break spacing", options: [{ value: "interval", label: "Every N minutes" }, { value: "count", label: "N breaks per half hour of show" }, { value: "chapters", label: "At chapter marks" }], default: "interval" },
-      { type: "number", key: "adInterval", label: "Minutes between breaks", default: 15, min: 1 },
-      { type: "number", key: "adBreaks", label: "Breaks per half hour (for 'N breaks')", default: 2, min: 1, help: "A ~22-minute show gets this many breaks, a ~44-minute show twice as many, a 90-minute movie three times." },
-      { type: "number", key: "adTarget", label: "Break length (minutes)", default: 2, min: 1 },
-      { type: "collection", key: "adCollection", label: "Mid-roll filler collection (optional)", help: "Fill breaks from this collection instead of the filler libraries." },
-      { type: "number", key: "adCount", label: "Items per break (collection; blank = fill to break length)", min: 1 },
+      { type: "select", key: "adMode", label: "Break spacing", options: [{ value: "interval", label: "Every N minutes" }, { value: "count", label: "N breaks per half hour of show" }, { value: "chapters", label: "At chapter marks" }], default: "interval", showIf: { key: "ads", equals: true as any },
+        help: "Chapter marks put breaks where the show's own act breaks are; a show without chapter marks plays without breaks." },
+      { type: "number", key: "adInterval", label: "Minutes between breaks", default: 15, min: 1, showIf: [{ key: "ads", equals: true as any }, { key: "adMode", equals: "interval" }] },
+      { type: "number", key: "adBreaks", label: "Breaks per half hour of show", default: 2, min: 1, showIf: [{ key: "ads", equals: true as any }, { key: "adMode", equals: "count" }], help: "A ~22-minute show gets this many breaks, a ~44-minute show twice as many, a 90-minute movie three times." },
+      { type: "number", key: "adTarget", label: "Break length (minutes)", default: 2, min: 1, showIf: { key: "ads", equals: true as any } },
+      { type: "collection", key: "adCollection", label: "Mid-roll filler collection (optional)", help: "Fill breaks from this collection instead of the filler libraries.", showIf: { key: "ads", equals: true as any } },
+      { type: "number", key: "adCount", label: "Items per break (with a collection; blank = fill to the break length)", min: 1, showIf: { key: "ads", equals: true as any } },
       { type: "tags", key: "adTags", label: "Only mid-roll filler with these tags (optional)", libraries: "fillerLibraries", collection: "adCollection", showIf: { key: "ads", equals: true as any },
         help: "The filler's tags, laid out like its folders. Tick a tag to play what's tagged with it (PSA); untick one under it to leave that out (PSA AND NOT Christmas); tick several and breaks mix them. Nothing ticked = any filler. Clock-alignment padding still uses all of it." },
       { type: "collection", key: "preRoll", label: "Pre-roll collection (optional)", help: "Play items from this collection before each program." },
-      { type: "number", key: "preRollCount", label: "Pre-roll items", default: 1, min: 1 },
+      { type: "number", key: "preRollCount", label: "Pre-roll items (with a pre-roll collection)", default: 1, min: 1 },
       {
         type: "select", key: "tailFrom", label: "End-of-block filler (after the show)", default: "",
         help: "What fills the rest of the block after its show: the time left in a 'Play N minutes' block, and the padding up to the clock mark. Whole items play; the fallback filler covers any last gap.",
         options: [
-          { value: "", label: "Default: the filler libraries (when aligned to the clock)" },
+          { value: "", label: "Default: the filler libraries, or the collection below (when aligned to the clock)" },
           { value: "midroll", label: "Same as the mid-roll breaks (their libraries / collection and tags)" },
           { value: "custom", label: "Its own libraries and tags" },
           { value: "collection", label: "A collection" },
@@ -282,9 +294,9 @@ const BLOCK_FIELDS: Field[] = [
       { type: "libraries", key: "tailLibraries", label: "End-of-block filler libraries", help: "None ticked = the filler libraries above.", showIf: { key: "tailFrom", equals: "custom" } },
       { type: "tags", key: "tailTags", label: "Only end-of-block filler with these tags (optional)", libraries: "tailLibraries", showIf: { key: "tailFrom", equals: "custom" },
         help: "Tick a tag to play what's tagged with it; untick one under it to leave that out (adds a NOT). Nothing ticked = all of these libraries." },
-      { type: "collection", key: "padCollection", label: "End-of-block filler collection", help: "Fill the end of the block from this collection (legacy post-roll pad).", showIf: { key: "tailFrom", equals: ["", "collection"] } },
-      { type: "checkbox", key: "alignFit", label: "Aligned: keep ad breaks inside each show's slot", default: true, help: "Shows of any length are aligned: a show longer than the slot takes as many as it needs (a 44-minute show fills an hour on a half-hour grid). Off = breaks aren't budgeted to the slot and can push the show past the next mark (legacy behavior)." },
-      { type: "checkbox", key: "stretchBreaks", label: "Aligned: shows that take two slots spread the spare time through their breaks", default: true,
+      { type: "collection", key: "padCollection", label: "End-of-block filler collection", help: "Plays after the show to fill the rest of the block. With the default choice above it's optional: blank = the filler libraries.", showIf: { key: "tailFrom", equals: ["", "collection"] } },
+      { type: "checkbox", key: "alignFit", label: "Aligned: keep ad breaks inside each show's slot", default: true, showIf: { key: "align", equals: ["60", "30", "15", "10", "5", "1"] }, help: "Shows of any length are aligned: a show longer than the slot takes as many as it needs (a 44-minute show fills an hour on a half-hour grid). Off = breaks aren't budgeted to the slot and can push the show past the next mark (legacy behavior)." },
+      { type: "checkbox", key: "stretchBreaks", label: "Aligned: shows that take two slots spread the spare time through their breaks", default: true, showIf: [{ key: "align", equals: ["60", "30", "15", "10", "5", "1"] }, { key: "alignFit", equals: true as any }],
         help: "A 35-minute episode on a half-hour grid takes the hour. On = its breaks get longer and share the spare time with the gap after it; off = normal-length breaks, then the rest is filler at the end. Needs the setting above and breaks filled to a length." },
       { type: "checkbox", key: "upNext", label: "Show the up-next card after this block", help: "For blocks that aren't aligned to the clock: the card plays right after the block, then the next item starts. Aligned blocks already show it at the start of their padding. Uses the channel's up-next theme (Channels page) and needs up-next cards turned on (Streaming page).", showIf: { key: "align", equals: ["0", ""] } },
       { type: "collection", key: "fallbackCollection", label: "Fallback filler collection (optional)", help: "Covers any gap the padding can't fill exactly; its last item is trimmed." },

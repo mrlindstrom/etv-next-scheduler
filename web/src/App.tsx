@@ -100,7 +100,7 @@ export function App() {
         {page === "channels" && <Channels onNavigate={(t) => navigate(t)} />}
         {page === "streaming" && <Streaming />}
         {page === "alerts" && <Alerts />}
-        {page === "build" && <BuildScreen config={config} />}
+        {page === "build" && <BuildScreen config={config} onSaved={setConfig} />}
         {page === "preview" && <Preview />}
         {page === "logs" && <Logs />}
         {page === "troubleshoot" && <Troubleshoot />}

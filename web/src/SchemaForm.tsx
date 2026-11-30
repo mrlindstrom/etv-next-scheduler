@@ -4,21 +4,33 @@
 // a schema gets a form for free.
 import { OverlayPicker } from "./OverlayPicker.js";
 import { useEffect, useState } from "react";
-import { api, type SchemaField, type LibraryInfo, type CollectionInfo } from "./api.js";
+import { api, type SchemaField, type ShowIf, type LibraryInfo, type CollectionInfo } from "./api.js";
 import { QueryBox } from "./QueryBox.js";
 
-function visible(f: SchemaField, value: any): boolean {
-  const s = (f as any).showIf as { key: string; equals: string | string[] } | undefined;
+function visible(f: SchemaField, value: any, fields: SchemaField[]): boolean {
+  const s = (f as any).showIf as ShowIf | undefined;
   if (!s) return true;
-  const cur = value?.[s.key] ?? ""; // unset matches ""
-  return Array.isArray(s.equals) ? s.equals.includes(cur) : cur === s.equals;
+  return (Array.isArray(s) ? s : [s]).every((c) => {
+    // an unset field counts as its default (what the form shows and the build uses)
+    const ctl = fields.find((x) => x.key === c.key) as any;
+    const cur = value?.[c.key] ?? ctl?.default ?? (ctl?.type === "checkbox" ? false : "");
+    return Array.isArray(c.equals) ? c.equals.includes(cur) : cur === c.equals;
+  });
 }
+
+/** field types that take the form's whole width (lists, tick-box grids, long help) */
+const WIDE = new Set<string>(["list", "libraries", "tags", "picks", "overlays", "checkbox", "textarea", "query"]);
+
+/** a collection reference ("smart::Nick Doug") as people read it: "Nick Doug (smart)" */
+const refTitle = (v: string) => v.replace(/^(manual|smart|multi|playlist)::(.*)$/, "$2 ($1)");
 
 export function SchemaForm({ fields, value, onChange }: { fields: SchemaField[]; value: any; onChange: (v: any) => void }) {
   const set = (k: string, v: any) => onChange({ ...value, [k]: v });
   return (
-    <div className="form">
-      {fields.map((f, i) => visible(f, value) ? <FieldView key={i} f={f} value={value?.[f.key]} group={value} onChange={(v) => set(f.key, v)} /> : null)}
+    <div className="form schema-form">
+      {fields.map((f, i) => visible(f, value, fields)
+        ? <div key={i} className={WIDE.has(f.type) ? "sf-wide" : undefined}><FieldView f={f} value={value?.[f.key]} group={value} onChange={(v) => set(f.key, v)} /></div>
+        : null)}
     </div>
   );
 }
@@ -51,7 +63,7 @@ function LibrariesField({ f, value, onChange }: { f: Extract<SchemaField, { type
   const [libs, setLibs] = useState<LibraryInfo[]>(LIB_CACHE ?? []);
   useEffect(() => {
     if (LIB_CACHE) return;
-    api.mediaLibraries().then((l) => { LIB_CACHE = l.filter((x) => x.sourceType === "local"); setLibs(LIB_CACHE); }).catch(() => {});
+    api.mediaLibraries().then((l) => { LIB_CACHE = l.filter((x) => x.sourceType === "local" && x.kind !== "Remote Streams"); setLibs(LIB_CACHE); }).catch(() => {});
   }, []);
   const local = libs.filter((l) => l.sourceType === "local");
   const sel = new Set(value);
@@ -319,7 +331,7 @@ function ListField({ f, value, group, onChange }: { f: Extract<SchemaField, { ty
       {value.map((item, i) => (
         <div key={i} className="meta-card" style={{ marginBottom: 10 }}>
           <div className="pane-head" style={{ margin: 0 }}>
-            <b>{i + 1}. {f.itemTitle && item[f.itemTitle] ? String(item[f.itemTitle]).slice(0, 60) : f.itemNoun ?? "block"}</b>
+            <b>{i + 1}. {f.itemTitle && item[f.itemTitle] ? refTitle(String(item[f.itemTitle])).slice(0, 60) : f.itemNoun ?? "block"}</b>
             <span>
               {f.collapsible && <button type="button" onClick={() => fold(i)} style={{ marginRight: 4 }}>{folded.has(i) ? "Show" : "Hide"}</button>}
               <button type="button" onClick={() => move(i, -1)} disabled={i === 0}>↑</button>

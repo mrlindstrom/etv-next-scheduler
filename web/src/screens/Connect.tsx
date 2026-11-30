@@ -17,9 +17,10 @@ export function Connect({ config, onSaved }: { config: AppConfig | null; onSaved
 
   const [saveErr, setSaveErr] = useState("");
   const errText = (e: unknown) => { const t = String((e as Error).message ?? e); try { return JSON.parse(t).error ?? t; } catch { return t; } };
+  const own = () => ({ etvDbPath: form.etvDbPath, channelsDir: form.channelsDir, outputDir: form.outputDir, timeZone: form.timeZone });
   const save = async () => {
     setBusy(true); setSaveErr("");
-    try { const c = await api.setConfig(form); onSaved(c); setSaved(true); setTimeout(() => setSaved(false), 1500); }
+    try { const c = await api.setConfig(own()); onSaved(c); setSaved(true); setTimeout(() => setSaved(false), 1500); }
     catch (e) { setSaveErr(errText(e)); }
     setBusy(false);
   };
@@ -32,12 +33,12 @@ export function Connect({ config, onSaved }: { config: AppConfig | null; onSaved
     setImportMsg(on ? "Import tools are back on the Library and Channels tabs." : "Import tools hidden. Turn this back on if you ever need to re-import.");
   };
   const setSpecials = async (on: boolean) => { const c = await api.setConfig({ includeSpecials: on }); setForm({ ...form, includeSpecials: c.includeSpecials }); onSaved(c); };
-  const doVerify = async () => { setBusy(true); setVerify(null); try { await api.setConfig(form); onSaved(form); setVerify(await api.verify(form.etvDbPath)); } catch (e) { setVerify({ ok: false, error: String(e) }); } setBusy(false); };
+  const doVerify = async () => { setBusy(true); setVerify(null); try { onSaved(await api.setConfig(own())); setVerify(await api.verify(form.etvDbPath)); } catch (e) { setVerify({ ok: false, error: String(e) }); } setBusy(false); };
 
   return (
     <section className="screen">
       <h1>Settings</h1>
-      <p className="muted">Your ErsatzTV legacy database (opened <b>read-only</b>), folders and build defaults. Settings are stored in this app's own database.</p>
+      <p className="muted">Your ErsatzTV legacy database (opened <b>read-only</b>), folders and time zone. Settings are stored in this app's own database.</p>
 
       <div className="form">
         <label>ErsatzTV database path
@@ -52,10 +53,9 @@ export function Connect({ config, onSaved }: { config: AppConfig | null; onSaved
             <input value={form.timeZone} onChange={upd("timeZone")} list="tz-list" placeholder={`${String(config?.tz ?? "")} (this machine)`} />
             <datalist id="tz-list">{zones.map((z) => <option key={z} value={z} />)}</datalist>
           </label>
-          <label>Days to build<input type="number" value={form.days} onChange={upd("days")} /></label>
         </div>
         <p className="muted" style={{ margin: "0 0 10px", fontSize: 12 }}>
-          Leave the time zone blank to use this machine's. Schedules stay on the wall clock across daylight saving: on fall-back night the 1 AM hour plays twice,
+          How many days ahead to build is set on the Build page. Leave the time zone blank to use this machine's. Schedules stay on the wall clock across daylight saving: on fall-back night the 1 AM hour plays twice,
           on spring-forward night the skipped hour's slots don't air.
           {zoneChanged && <> <b>After saving a new zone, rebuild all channels on the Build page</b> ("Rebuild from scratch") so already-built days move too.</>}
         </p>
@@ -70,7 +70,7 @@ export function Connect({ config, onSaved }: { config: AppConfig | null; onSaved
       <div className="meta-card" style={{ marginTop: 18 }}>
         <div style={{ fontWeight: 700, marginBottom: 4 }}>Scheduling</div>
         <label className="switch"><input type="checkbox" checked={!!form.includeSpecials} onChange={(e) => setSpecials(e.target.checked)} /> Include specials (Season 0 episodes) when scheduling shows</label>
-        <p className="muted" style={{ fontSize: 13, margin: "6px 0 0" }}>Off by default, so specials are skipped. A content definition can still opt in with <code>include_specials: true</code>. Applies from the next build.</p>
+        <p className="muted" style={{ fontSize: 13, margin: "6px 0 0" }}>Off by default, so specials are skipped. A YAML channel can still opt one show in with <code>include_specials: true</code>. Applies from the next build.</p>
       </div>
 
       <SchedulerUpdates config={config} onSaved={onSaved} />
@@ -84,7 +84,7 @@ export function Connect({ config, onSaved }: { config: AppConfig | null; onSaved
         </p>
         <label style={{ display: "inline-flex", alignItems: "center", gap: 8, width: "auto" }}>
           <input type="checkbox" style={{ width: "auto" }} checked={form.legacyImport !== false} onChange={(e) => setLegacyImport(e.target.checked)} />
-          {form.legacyImport !== false ? "On — import tools available" : "Off — migration finished, import tools hidden"}
+          Show the legacy import tools
         </label>
         {importMsg && <div className="ok" style={{ fontSize: 12, marginTop: 6 }}>{importMsg}</div>}
       </div>
