@@ -47,7 +47,9 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { if (child) chil
 for (;;) {
   try { applyStagedBuild(); } catch (e) { console.error(`[launcher] couldn't switch to the new build: ${e.message}; starting the current one`); }
   child = spawn(process.execPath, [join(root, "dist", "server", "main.js"), ...process.argv.slice(2)], {
-    cwd: process.cwd(), stdio: "inherit", env: { ...process.env, TVNS_LAUNCHER: "1" },
+    // a bigger libuv pool (default 4) so a build's overlay rendering doesn't hold up
+    // the file reads the web UI's requests wait on
+    cwd: process.cwd(), stdio: "inherit", env: { UV_THREADPOOL_SIZE: "16", ...process.env, TVNS_LAUNCHER: "1" },
   });
   const code = await new Promise((resolve) => child.on("exit", (c, signal) => resolve(c ?? (signal ? 1 : 0))));
   child = null;

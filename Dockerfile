@@ -61,6 +61,9 @@ ENV NODE_ENV=production \
     PORT=8730 \
     TVNS_DOCKER=1 \
     TZ=Etc/UTC \
+    # a bigger libuv pool (default 4) so a build's overlay rendering doesn't hold
+    # up the file reads the web UI's requests wait on
+    UV_THREADPOOL_SIZE=16 \
     # with an NVIDIA GPU passed through, also mount its encoder/decoder libraries
     # (the default is compute only, so NVENC fails to load libnvidia-encode)
     NVIDIA_VISIBLE_DEVICES=all \

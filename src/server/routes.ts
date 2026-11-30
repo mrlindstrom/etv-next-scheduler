@@ -10,7 +10,7 @@ import { compilePodsDetailed, emitYaml } from "../pods/compile.js";
 import { podKey } from "../pods/model.js";
 import { MODULES, moduleById, listChannelFiles, channelFile } from "../scheduling/registry.js";
 import { floorLocalMidnight, ceilLocalMidnight, type Tz } from "../time.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { buildService, type BuildWorkerChannel } from "./build-service.js";
 import { ConfigStore } from "./config.js";
@@ -804,14 +804,22 @@ export async function registerRoutes(app: FastifyInstance, store: ConfigStore, s
   });
 
   // --- channels ---
+  // Channel configs are small, so the list reads them synchronously: async reads
+  // queue on libuv's few threads behind a build's overlay rendering, and a hundred
+  // of them one after another kept the Channels page waiting half a minute. Each
+  // summary is kept until its file changes.
+  const summaryCache = new Map<string, { key: string; summary: Record<string, unknown> }>();
   app.get("/api/channels", async () => {
     const dir = abs(store.get().channelsDir);
     const out = [];
     for (const c of await listChannelFiles(dir)) {
       const meta = store.ensureChannelMeta(c.name); // registry row (created on first sight)
       try {
-        const raw = await readFile(c.path, "utf8");
-        out.push({ name: c.name, file: c.file, mode: c.module.id, meta, ...c.module.summarize(raw) });
+        const st = statSync(c.path);
+        const key = `${c.module.id}:${st.mtimeMs}:${st.size}`;
+        let hit = summaryCache.get(c.path);
+        if (hit?.key !== key) { hit = { key, summary: { ...c.module.summarize(readFileSync(c.path, "utf8")) } }; summaryCache.set(c.path, hit); }
+        out.push({ name: c.name, file: c.file, mode: c.module.id, meta, ...hit.summary });
       } catch (e) { out.push({ name: c.name, file: c.file, mode: c.module.id, meta, valid: false, error: (e as Error).message }); }
     }
     return out;
