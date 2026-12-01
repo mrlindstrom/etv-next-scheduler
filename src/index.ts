@@ -99,10 +99,24 @@ export async function buildChannel(req: ChannelBuildRequest): Promise<{ file: st
     if (r.problems.length) overlayProblems = r.problems;
   }
   // Emergency alerts: a layer reading the alert stream on every item, on top of the
-  // rest (transparent until an alert is active).
+  // rest (transparent until an alert is active). The stream must send frames at the
+  // rate next reads them, which (with no fixed channel rate) is each item's own: at
+  // any other rate the banner drifts further behind the clock as the item plays.
   const alertLayer = req.options.overlays?.alertLayer;
   if (alertLayer) {
-    for (const it of playout.items) it.graphics = [...(it.graphics ?? []), structuredClone(alertLayer)];
+    const fpsOf = (it: (typeof playout.items)[number]): string | undefined => {
+      const src = it.source as { source_type?: string; path?: string; params?: string } | undefined;
+      if (src?.source_type === "local" && src.path) return req.resolver.frameRateForPath?.(src.path);
+      if (src?.source_type === "lavfi") return /(?:^|:)r=([\d./]+)/.exec(src.params ?? "")?.[1];
+      return undefined;
+    };
+    for (const it of playout.items) {
+      const layer = structuredClone(alertLayer);
+      const fps = fpsOf(it);
+      const s = layer.source as { uri?: string };
+      if (fps && s.uri) s.uri += `&fps=${encodeURIComponent(fps)}`;
+      it.graphics = [...(it.graphics ?? []), layer];
+    }
     if (playout.version === PLAYOUT_VERSION) playout.version = PLAYOUT_VERSION_GRAPHICS;
   }
   const file = await writePlayout(

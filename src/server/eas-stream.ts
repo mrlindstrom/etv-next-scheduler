@@ -1,7 +1,7 @@
 // -----------------------------------------------------------------------------
 // The alert stream: a small process of its own that every alert-enabled channel's
 // playout points a graphics layer at. It sends an endless run of PNG frames
-// (png_pipe) at the channel's frame rate: a transparent banner almost always, the
+// (png_pipe) at the item's frame rate (`fps=`, which the build adds per item): a transparent banner almost always, the
 // alert card while an alert is active (several rotate).
 //
 // Why a process of its own: next's ffmpeg reads this layer for the whole item and
@@ -67,6 +67,14 @@ async function frameAt(w: number, h: number, at: number): Promise<Buffer> {
   return cards[i];
 }
 
+/** "24000/1001" → 23.976…, "23.976" → 23.976; 0 when it isn't a rate. */
+function parseFps(s: string | null): number {
+  const m = /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec((s ?? "").trim());
+  if (!m) return 0;
+  const v = Number(m[1]) / (m[2] ? Number(m[2]) : 1);
+  return Number.isFinite(v) ? v : 0;
+}
+
 let clients = 0;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url ?? "/", "http://x");
@@ -88,7 +96,9 @@ const server = http.createServer((req, res) => {
   if (!/^Lavf\//i.test(String(req.headers["user-agent"] ?? ""))) { res.writeHead(415, { "Content-Type": "text/plain" }); res.end("a live stream: read it with ffmpeg"); return; }
 
   const w = Math.min(7680, Number(u.searchParams.get("w")) || 1920), h = Math.min(4320, Number(u.searchParams.get("h")) || 1080);
-  const fps = Math.min(60, Math.max(1, Number(u.searchParams.get("fps")) || 30));
+  // the item's frame rate, which next reads the frames at ("24000/1001" or "23.976";
+  // the build adds it per item). Any other rate drifts the banner off the clock.
+  const fps = Math.min(120, Math.max(1, parseFps(u.searchParams.get("fps")) || 30));
   res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
   clients++;
   const t0 = Date.now();

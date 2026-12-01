@@ -33,6 +33,9 @@ export interface ContentResolver {
   /** Optional: audio/subtitle streams for a local file path (for language-based
    *  track selection). Returns undefined if the file isn't known to the library. */
   streamsForPath?(path: string): MediaStreamInfo[] | undefined;
+  /** Optional: a local file's video frame rate as probed ("24000/1001", "23.976"),
+   *  or undefined when the library doesn't know it. */
+  frameRateForPath?(path: string): string | undefined;
   /** Optional: a playlist's entries in order, each with its own items and play
    *  rules (ErsatzTV legacy semantics). Without it, playlists resolve as a flat list. */
   resolvePlaylist?(name: string, opts?: { includeSpecials?: boolean }): Promise<PlaylistEntry[]>;

@@ -1178,6 +1178,23 @@ export class SqliteResolver implements ContentResolver {
     return this.pathStreamIndex!.get(path.toLowerCase());
   }
 
+  // path → frame rate, built in one pass like the stream index (a query per item
+  // is slow over thousands of items)
+  private pathFrameRate?: Map<string, string>;
+  frameRateForPath(path: string): string | undefined {
+    if (!path) return undefined;
+    if (!this.pathFrameRate) {
+      const m = new Map<string, string>();
+      try {
+        for (const r of this.db.prepare(`SELECT mf.Path AS path, mv.RFrameRate AS fps FROM MediaFile mf JOIN MediaVersion mv ON mv.Id = mf.MediaVersionId WHERE mv.RFrameRate IS NOT NULL AND mv.RFrameRate != ''`).all() as any[]) {
+          if (r.path) m.set(String(r.path).toLowerCase(), String(r.fps));
+        }
+      } catch { /* best-effort */ }
+      this.pathFrameRate = m;
+    }
+    return this.pathFrameRate.get(path.toLowerCase());
+  }
+
   /** Media-source kind for a MediaSource id (mirrors the scanner's check). */
   private srcTypeCache = new Map<number, string>();
   private sourceType(sourceId: number): string {
