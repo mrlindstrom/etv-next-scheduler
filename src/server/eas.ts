@@ -23,7 +23,6 @@ import {
 
 const NWS = "https://api.weather.gov";
 const STREAM_JS = fileURLToPath(new URL("./eas-stream.js", import.meta.url));
-const AHEAD_SEC = 30;
 
 export interface EasStatus {
   poll: { at: number | null; ok: boolean; error: string | null; found: number; shown: number };
@@ -262,7 +261,7 @@ export class EasService {
       if (existsSync(logPath) && statSync(logPath).size > 512 * 1024) truncateSync(logPath, 0);
       const fd = openSync(logPath, "a");
       // detached: it must outlive scheduler restarts (channels stall while it's gone)
-      const child = spawn(process.execPath, [STREAM_JS, "--port", String(this.streamPort()), "--state", this.stateFile(), "--ahead", String(AHEAD_SEC)], {
+      const child = spawn(process.execPath, [STREAM_JS, "--port", String(this.streamPort()), "--state", this.stateFile()], {
         cwd: this.root, detached: true, stdio: ["ignore", fd, fd], windowsHide: true,
       });
       child.unref();

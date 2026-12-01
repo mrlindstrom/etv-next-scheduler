@@ -1,7 +1,7 @@
 // -----------------------------------------------------------------------------
 // The alert stream: a small process of its own that every alert-enabled channel's
 // playout points a graphics layer at. It sends an endless run of PNG frames
-// (png_pipe) at the item's frame rate (`fps=`, which the build adds per item): a transparent banner almost always, the
+// (png_pipe), as fast as ffmpeg reads them: a transparent banner almost always, the
 // alert card while an alert is active (several rotate).
 //
 // Why a process of its own: next's ffmpeg reads this layer for the whole item and
@@ -9,9 +9,8 @@
 // or updates. The scheduler starts it detached and replaces it when its code changes
 // (eas.ts). It only reads the state file the scheduler writes.
 //
-// Frames are sent up to AHEAD seconds before they're shown, so next can render
-// ahead of its viewers as usual; an alert reaches the screen that much later
-// (measured: ~18 s with 30 s ahead, plus next's own buffer).
+// next renders ahead of its viewers (about 30 s), so an alert reaches the screen
+// about that much after it starts.
 //
 //   node dist/server/eas-stream.js --port 8735 --state runtime/eas/state.json
 // -----------------------------------------------------------------------------
@@ -23,7 +22,6 @@ import { alertCardSvg, bannerHeight, cycleOn, streamVersion, type EasState } fro
 const arg = (name: string, d: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg("port", "8735"));
 const STATE = arg("state", "runtime/eas/state.json");
-const AHEAD_SEC = Number(arg("ahead", "30"));
 const VERSION = streamVersion();
 const started = Date.now();
 const log = (m: string) => console.log(`${new Date().toISOString()} [eas-stream] ${m}`);
@@ -50,12 +48,30 @@ function framesFor(w: number, h: number): Promise<Frames> {
   if (!f) {
     const alerts = state.alerts;
     f = (async () => ({
-      clear: (await clearPng(w, bannerHeight(h)))!,
-      cards: await Promise.all(alerts.map((a, i) => rasterize(alertCardSvg(a, w, h, i, alerts.length)).catch(() => null))),
+      clear: padded((await clearPng(w, bannerHeight(h)))!),
+      cards: await Promise.all(alerts.map((a, i) => rasterize(alertCardSvg(a, w, h, i, alerts.length)).then((b) => (b ? padded(b) : null), () => null))),
     }))();
     frames.set(key, f);
   }
   return f;
+}
+
+// ---- padding: every frame at least FRAME_BYTES, so the socket buffers between here and
+// ffmpeg hold only a moment of frames. A transparent frame is ~3 KB, so they held a whole
+// chunk's worth, and ffmpeg read frames drawn half a minute before they aired.
+const FRAME_BYTES = 64 * 1024;
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = CRC_TABLE[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+/** The PNG with a private ancillary chunk ("ppAd", zeros; decoders skip it) before IEND. */
+function padded(png: Buffer): Buffer {
+  const fill = FRAME_BYTES - png.length - 12;
+  if (fill <= 0) return png;
+  const chunk = Buffer.alloc(12 + fill);
+  chunk.writeUInt32BE(fill, 0);
+  chunk.write("ppAd", 4, "latin1");
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + fill)), 8 + fill);
+  const iend = png.length - 12; // IEND is always the last 12 bytes
+  return Buffer.concat([png.subarray(0, iend), chunk, png.subarray(iend)]);
 }
 /** The frame for time `at`: alerts in the "on" part of their cycle (like a weather
  *  crawl; the test alert too, so the cycle can be tried), rotating when there are several. */
@@ -67,20 +83,12 @@ async function frameAt(w: number, h: number, at: number): Promise<Buffer> {
   return cards[i];
 }
 
-/** "24000/1001" → 23.976…, "23.976" → 23.976; 0 when it isn't a rate. */
-function parseFps(s: string | null): number {
-  const m = /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec((s ?? "").trim());
-  if (!m) return 0;
-  const v = Number(m[1]) / (m[2] ? Number(m[2]) : 1);
-  return Number.isFinite(v) ? v : 0;
-}
-
 let clients = 0;
 const server = http.createServer((req, res) => {
   const u = new URL(req.url ?? "/", "http://x");
   if (u.pathname === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, version: VERSION, pid: process.pid, clients, alerts: state.alerts.length, startedAt: started, aheadSec: AHEAD_SEC }));
+    res.end(JSON.stringify({ ok: true, version: VERSION, pid: process.pid, clients, alerts: state.alerts.length, startedAt: started }));
     return;
   }
   if (u.pathname === "/quit" && req.method === "POST") { res.end("bye"); log("asked to quit (replaced by a newer version)"); setTimeout(() => process.exit(0), 100); return; }
@@ -96,33 +104,29 @@ const server = http.createServer((req, res) => {
   if (!/^Lavf\//i.test(String(req.headers["user-agent"] ?? ""))) { res.writeHead(415, { "Content-Type": "text/plain" }); res.end("a live stream: read it with ffmpeg"); return; }
 
   const w = Math.min(7680, Number(u.searchParams.get("w")) || 1920), h = Math.min(4320, Number(u.searchParams.get("h")) || 1080);
-  // the item's frame rate, which next reads the frames at ("24000/1001" or "23.976";
-  // the build adds it per item). Any other rate drifts the banner off the clock.
-  const fps = Math.min(120, Math.max(1, parseFps(u.searchParams.get("fps")) || 30));
   res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
   clients++;
-  const t0 = Date.now();
-  let sent = 0, busy = false;
-  // keep AHEAD_SEC of frames in front of the reader, never more (that would only add delay).
-  // Each frame is timed as if sent AHEAD_SEC before it airs, like the steady stream of every
-  // other channel, so all channels turn the banner on and off together (and a channel's
-  // first burst doesn't show 30 s of one moment).
-  const tick = setInterval(async () => {
-    if (busy) return;
-    busy = true;
+  let open = true;
+  res.on("close", () => { open = false; clients--; });
+  // Each frame shows the alert state at the moment ffmpeg reads it, written only as fast
+  // as it reads (nothing queued ahead). next renders a channel in chunks of up to ~44 s,
+  // each a new connection, and works ahead in bursts, so a timeline counted from the
+  // connection jumped back at every chunk and the banner came and went. Read time only
+  // moves forward, so the banner comes on once and goes off once, about next's buffer
+  // (~30 s) after the clock.
+  void (async () => {
     try {
-      const due = Math.floor(((Date.now() - t0) / 1000 + AHEAD_SEC) * fps);
-      while (sent < due && res.writableLength < 256 * 1024 && !res.destroyed) {
-        res.write(await frameAt(w, h, t0 + (sent / fps - AHEAD_SEC) * 1000)); sent++;
+      while (open) {
+        if (!res.write(await frameAt(w, h, Date.now())) && open) {
+          await new Promise<void>((r) => { res.once("drain", r); res.once("close", r); });
+        }
       }
-    } catch (e) { log(`frame failed: ${(e as Error).message}`); }
-    busy = false;
-  }, 20);
-  res.on("close", () => { clearInterval(tick); clients--; });
+    } catch (e) { log(`frame failed: ${(e as Error).message}`); res.destroy(); }
+  })();
 });
 
 await loadRasterizer();
 readState();
 watchFile(STATE, { interval: 1000 }, readState);
 server.on("error", (e) => { log(`can't listen on port ${PORT}: ${(e as Error).message}`); process.exit(1); });
-server.listen(PORT, "127.0.0.1", () => log(`listening on 127.0.0.1:${PORT} (version ${VERSION}, ${AHEAD_SEC}s ahead)`));
+server.listen(PORT, "127.0.0.1", () => log(`listening on 127.0.0.1:${PORT} (version ${VERSION})`));
