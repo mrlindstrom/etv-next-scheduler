@@ -43,6 +43,9 @@ export interface MediaItem {
   year?: number;
   /** music videos: the artist (from its folder, as legacy did; the title is the song) */
   artist?: string;
+  /** a guide programme shown under a block's own title: the item's real title
+   *  (overlays take a music video's song from it) */
+  itemTitle?: string;
   tags?: string[];      // content tags (used to classify interstitials in the preview)
   /** For multi-segment episodes (e.g. `1x01a`, `1x01b`, `1x01c`): the ordered
    *  segment items that make up one logical episode. When set, this item is a

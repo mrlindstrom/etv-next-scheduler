@@ -293,7 +293,7 @@ export class SchedulingEngine {
   private guideItem(): MediaItem {
     const it = this.groupItem!;
     const t = this.groupTitle?.trim();
-    return t ? { ...it, showTitle: t, title: t, season: undefined, episodeNumber: undefined, plot: undefined } : it;
+    return t ? { ...it, showTitle: t, title: t, itemTitle: it.title, season: undefined, episodeNumber: undefined, plot: undefined } : it;
   }
 
   /** Guide programmes (one per EPG-group show block) for XMLTV generation. */

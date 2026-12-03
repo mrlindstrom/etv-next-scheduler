@@ -168,6 +168,14 @@ export const OVERLAY_FIELDS: { key: string; label: string; sample: string; slot?
 export type OverlayVars = Record<string, string>;
 export const sampleVars = (): OverlayVars => Object.fromEntries(OVERLAY_FIELDS.map((f) => [f.key, f.sample]));
 
+/** A music video's song: its tidied title, without a leading "Artist - " that
+ *  repeats the artist (case and punctuation aside). */
+function songOf(title: string, artist: string): string {
+  const s = songTitle(title), m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(s);
+  const key = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  return m && key(m[1]) === key(artist) ? m[2] : s;
+}
+
 /** One programme's details, keyed with `prefix` (blank when there's none). */
 function slotVars(e: GuideEntry | undefined, prefix: string, tz: Tz): OverlayVars {
   const it = e?.item;
@@ -181,7 +189,7 @@ function slotVars(e: GuideEntry | undefined, prefix: string, tz: Tz): OverlayVar
     year: it?.year != null ? String(it.year) : "",
     kind: !it ? "" : it.kind === "movie" ? "Movie" : it.kind === "episode" || it.showTitle ? "Episode" : "",
     artist: it?.artist ?? "",
-    song: it?.artist ? songTitle(it.title ?? "") : "",
+    song: it?.artist ? songOf(it.itemTitle ?? it.title ?? "", it.artist) : "",
     start_time: e ? formatClock(e.startMs, tz) : "",
     end_time: e ? formatClock(e.stopMs, tz) : "",
   };
