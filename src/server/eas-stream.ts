@@ -17,7 +17,7 @@
 import http from "node:http";
 import { readFileSync, watchFile } from "node:fs";
 import { rasterize, loadRasterizer } from "../overlays.js";
-import { alertCardSvg, bannerHeight, cycleOn, streamVersion, type EasState } from "./eas-alerts.js";
+import { alertCardSvg, bannerHeight, cardPages, showPlan, slotAt, streamVersion, type EasState } from "./eas-alerts.js";
 
 const arg = (name: string, d: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg("port", "8735"));
@@ -38,8 +38,8 @@ const readState = () => {
   } catch { /* not written yet, or mid-write: keep what we have */ }
 };
 
-// ---- frames per size: the transparent one, and one per active alert
-interface Frames { clear: Buffer; cards: (Buffer | null)[]; }
+// ---- frames per size: the transparent one, and one per page of each active alert
+interface Frames { clear: Buffer; cards: Buffer[][]; }
 const frames = new Map<string, Promise<Frames>>();
 const clearPng = (w: number, h: number) => rasterize(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"></svg>`);
 function framesFor(w: number, h: number): Promise<Frames> {
@@ -49,7 +49,9 @@ function framesFor(w: number, h: number): Promise<Frames> {
     const alerts = state.alerts;
     f = (async () => ({
       clear: padded((await clearPng(w, bannerHeight(h)))!),
-      cards: await Promise.all(alerts.map((a, i) => rasterize(alertCardSvg(a, w, h, i, alerts.length)).then((b) => (b ? padded(b) : null), () => null))),
+      cards: await Promise.all(alerts.map((a, i) => Promise.all(cardPages(a, w, h).map((_, p) =>
+        rasterize(alertCardSvg(a, w, h, i, alerts.length, p)).then((b) => (b ? padded(b) : null), () => null)))
+        .then((pages) => (pages.every(Boolean) ? (pages as Buffer[]) : [])))),
     }))();
     frames.set(key, f);
   }
@@ -74,13 +76,12 @@ function padded(png: Buffer): Buffer {
   return Buffer.concat([png.subarray(0, iend), chunk, png.subarray(iend)]);
 }
 /** The frame for time `at`: alerts in the "on" part of their cycle (like a weather
- *  crawl; the test alert too, so the cycle can be tried), rotating when there are several. */
+ *  crawl; the test alert too, so the cycle can be tried), rotating when there are several,
+ *  a page at a time when an alert's text is longer than the banner. */
 async function frameAt(w: number, h: number, at: number): Promise<Buffer> {
   const f = await framesFor(w, h);
-  const cards = cycleOn(state, at) ? f.cards.filter((c): c is Buffer => !!c) : [];
-  if (!cards.length) return f.clear;
-  const i = Math.floor(at / 1000 / Math.max(3, state.rotateSec || 12)) % cards.length;
-  return cards[i];
+  const slot = slotAt(showPlan(f.cards.map((c) => c.length), state), state, at);
+  return slot ? f.cards[slot.alert][slot.page] : f.clear;
 }
 
 let clients = 0;

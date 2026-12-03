@@ -39,6 +39,8 @@ export interface EasConfig {
   position: "bottom" | "top";
   /** seconds each alert stays up when several are active */
   rotateSec: number;
+  /** seconds each page of a long alert's text stays up (its text runs on in pages) */
+  pageSec: number;
   /** like a weather crawl: on for showSec as soon as an alert starts, then off for hideSec,
    *  repeating until it ends (hideSec 0 = on the whole time) */
   showSec: number;
@@ -53,7 +55,7 @@ export interface EasConfig {
 
 export const EAS_DEFAULTS: EasConfig = {
   enabled: false, lat: null, lon: null, place: "", area: "point", zones: [], zonesFor: "", minSeverity: "Severe", pollSec: 60, position: "bottom", rotateSec: 12,
-  showSec: 60, hideSec: 300, contact: "", streamPort: 0, keepStream: false,
+  pageSec: 8, showSec: 60, hideSec: 300, contact: "", streamPort: 0, keepStream: false,
 };
 
 export const SEVERITIES = ["Extreme", "Severe", "Moderate", "Minor"] as const;
@@ -77,6 +79,8 @@ export interface AlertCard {
   area: string;       // "Dallas, TX; Tarrant, TX"
   until: string;      // "until 9:45 PM" ("" when open-ended)
   headline: string;   // one or two sentences
+  /** the whole text the banner pages through (headline, description, what to do) */
+  text?: string;
   test?: boolean;
 }
 
@@ -85,6 +89,7 @@ export interface EasState {
   alerts: AlertCard[];
   position: "bottom" | "top";
   rotateSec: number;
+  pageSec?: number;
   /** the on/off cycle (EasConfig), counted from cycleStart: when the newest alert came in */
   showSec?: number;
   hideSec?: number;
@@ -94,16 +99,35 @@ export interface EasState {
 
 /** Whether alerts are on screen at time `at`. Missing settings (a state file written by an
  *  older scheduler) mean the defaults, not "on the whole time". */
-export function cycleOn(s: Pick<EasState, "showSec" | "hideSec" | "cycleStart">, at: number): boolean {
-  const show = (s.showSec ?? EAS_DEFAULTS.showSec) * 1000, hide = (s.hideSec ?? EAS_DEFAULTS.hideSec) * 1000, t = at - (s.cycleStart ?? 0);
-  if (hide <= 0) return true;
-  return t >= 0 && t % (show + hide) < show;
+export function cycleOn(s: Pick<EasState, "showSec" | "hideSec" | "cycleStart">, at: number, passMs = 0): boolean {
+  const { show, period } = cycleTimes(s, passMs), t = at - (s.cycleStart ?? 0);
+  if (!period) return true;
+  return t >= 0 && t % period < show;
+}
+/** The "on" stretch (at least `passMs`, one run through every alert's pages, so long text
+ *  is shown to the end) and the whole on/off period (0: on the whole time). */
+export function cycleTimes(s: Pick<EasState, "showSec" | "hideSec">, passMs = 0): { show: number; period: number } {
+  const show = Math.max((s.showSec ?? EAS_DEFAULTS.showSec) * 1000, passMs), hide = (s.hideSec ?? EAS_DEFAULTS.hideSec) * 1000;
+  return { show, period: hide <= 0 ? 0 : show + hide };
 }
 
 /** Banner height for an output size (the layer is the banner, not the whole frame). */
 export const bannerHeight = (h: number) => Math.max(120, Math.round(h * 0.3) & ~1);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Break text into lines that fit `maxChars` (an estimate from the font size), all of them. */
+function wrapAll(text: string, maxChars: number): string[] {
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean)) {
+    if (!cur) cur = w;
+    else if ((cur + " " + w).length <= maxChars) cur += " " + w;
+    else { lines.push(cur); cur = w; }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
 
 /** Break text into lines that fit `maxChars` (an estimate from the font size), at most `maxLines`. */
 function wrap(text: string, maxChars: number, maxLines: number): string[] {
@@ -125,18 +149,61 @@ function wrap(text: string, maxChars: number, maxLines: number): string[] {
 
 const FONT = `Arial, Helvetica, "Liberation Sans", "DejaVu Sans", sans-serif`;
 
-/** The alert banner as SVG, `w` × `bannerHeight(h)`. `index`/`count` number the alerts when several rotate. */
-export function alertCardSvg(a: AlertCard, w: number, h: number, index = 0, count = 1): string {
+/** Lines of body text on one page of the banner. */
+const PAGE_LINES = 3;
+const cardLayout = (w: number, h: number) => {
   const bh = bannerHeight(h);
   const u = bh / 324; // drawn for a 1080p banner, scaled
-  const pad = Math.round(36 * u);
+  const pad = Math.round(36 * u), bodySize = Math.round(34 * u);
+  return { bh, u, pad, bodySize, charsPerLine: Math.max(20, Math.floor((w - pad * 2) / (bodySize * 0.5))) };
+};
+
+/** An alert's whole text (`text`, or the short headline from an older scheduler), as
+ *  pages of up to PAGE_LINES lines for a `w`×`h` output. Always at least one page. */
+export function cardPages(a: AlertCard, w: number, h: number): string[][] {
+  const lines = wrapAll(a.text || a.headline, cardLayout(w, h).charsPerLine);
+  const pages: string[][] = [];
+  for (let i = 0; i < lines.length; i += PAGE_LINES) pages.push(lines.slice(i, i + PAGE_LINES));
+  return pages.length ? pages : [[]];
+}
+
+/** One run through the alerts: each for `rotateSec`, or, when its text runs over a page,
+ *  a page at a time for `pageSec` each. */
+export interface ShowPlan { slots: { alert: number; page: number; ms: number }[]; totalMs: number; }
+export function showPlan(pageCounts: number[], s: Pick<EasState, "rotateSec" | "pageSec">): ShowPlan {
+  const rotateMs = Math.max(3, s.rotateSec || EAS_DEFAULTS.rotateSec) * 1000, pageMs = Math.max(3, s.pageSec || EAS_DEFAULTS.pageSec) * 1000;
+  const slots: ShowPlan["slots"] = [];
+  pageCounts.forEach((n, alert) => {
+    if (n === 1) slots.push({ alert, page: 0, ms: rotateMs });
+    else for (let page = 0; page < n; page++) slots.push({ alert, page, ms: pageMs });
+  });
+  return { slots, totalMs: slots.reduce((t, x) => t + x.ms, 0) };
+}
+
+/** The alert and page on screen at `at` (null: none), counted from the start of the
+ *  current "on" stretch, so each one starts again at the first alert's first page. */
+export function slotAt(plan: ShowPlan, s: Pick<EasState, "showSec" | "hideSec" | "cycleStart">, at: number): ShowPlan["slots"][number] | null {
+  if (!plan.slots.length || !cycleOn(s, at, plan.totalMs)) return null;
+  const { period } = cycleTimes(s, plan.totalMs);
+  let t = at - (s.cycleStart ?? 0);
+  if (period) t %= period;
+  t = ((t % plan.totalMs) + plan.totalMs) % plan.totalMs;
+  for (const x of plan.slots) { if (t < x.ms) return x; t -= x.ms; }
+  return plan.slots[0];
+}
+
+/** The alert banner as SVG, `w` × `bannerHeight(h)`. `index`/`count` number the alerts when
+ *  several rotate; `page` is which page of a long alert's text (see cardPages). */
+export function alertCardSvg(a: AlertCard, w: number, h: number, index = 0, count = 1, page = 0): string {
+  const { bh, u, pad, bodySize } = cardLayout(w, h);
   const headH = Math.round(84 * u);
-  const titleSize = Math.round(46 * u), metaSize = Math.round(30 * u), bodySize = Math.round(34 * u);
+  const titleSize = Math.round(46 * u), metaSize = Math.round(30 * u);
   const red = a.severity === "Extreme" || a.severity === "Severe" || a.test || isCivil(a.event) ? "#c1121f" : "#d97706";
   const label = a.test ? "TEST · EMERGENCY ALERT SYSTEM" : "EMERGENCY ALERT";
-  const counter = count > 1 ? `${index + 1} of ${count}` : "";
-  const charsPerLine = Math.max(20, Math.floor((w - pad * 2) / (bodySize * 0.5)));
-  const body = wrap(a.headline, charsPerLine, 3);
+  const pages = cardPages(a, w, h);
+  const p = Math.min(Math.max(0, page), pages.length - 1);
+  const counter = [count > 1 ? `${index + 1} of ${count}` : "", pages.length > 1 ? `page ${p + 1} of ${pages.length}` : ""].filter(Boolean).join(" · ");
+  const body = pages[p];
   const meta = [a.area, a.until].filter(Boolean).join(" · ");
   const metaLine = wrap(meta, Math.floor((w - pad * 2) / (metaSize * 0.5)), 1)[0] ?? "";
   const y0 = headH + Math.round(52 * u);

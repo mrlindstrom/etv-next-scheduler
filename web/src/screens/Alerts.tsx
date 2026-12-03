@@ -150,13 +150,19 @@ export function Alerts() {
             </label>
             <label>Seconds per alert when several are active<input type="number" min={5} max={60} value={cfg.rotateSec} onChange={(e) => set({ rotateSec: Number(e.target.value) })} /></label>
           </div>
+          <label>Seconds per page of a long alert<input type="number" min={4} max={30} value={cfg.pageSec ?? 8} onChange={(e) => set({ pageSec: Number(e.target.value) })} /></label>
+          <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+            The banner shows an alert's whole text: the headline, the Weather Service's description and what to do. When that's more
+            than fits, the alert's name, area and end time stay at the top and the text below changes a few lines at a time until it's all been shown.
+          </p>
           <div className="row">
             <label>Show the banner for (seconds)<input type="number" min={10} max={600} value={cfg.showSec} onChange={(e) => set({ showSec: Number(e.target.value) })} /></label>
             <label>Then hide it for (minutes)<input type="number" min={0} max={60} step={0.5} value={cfg.hideSec / 60} onChange={(e) => set({ hideSec: Math.round(Number(e.target.value) * 60) })} /></label>
           </div>
           <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
             Like a weather crawl: an alert goes on screen as soon as it comes in, comes off for a while, then comes back,
-            until it ends or is cancelled. A new alert starts it over. Hide for 0 minutes to keep alerts on screen the whole time.
+            until it ends or is cancelled. A new alert starts it over. If the alerts' text takes longer to page through than
+            this, the banner stays up until it has all been shown. Hide for 0 minutes to keep alerts on screen the whole time.
           </p>
           <details>
             <summary className="muted" style={{ cursor: "pointer" }}>More settings</summary>

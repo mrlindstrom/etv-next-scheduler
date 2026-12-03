@@ -148,7 +148,7 @@ export interface TestRun {
 }
 export interface CardSlot { startMs: number; finishMs: number; anchorMs: number; next: string; nextAt: string; }
 export interface CardPreview { channel: string; theme: string; count: number; durationMs: number; textMode: string; width: number; height: number; layers: { url: string; phaseMs: number; fadeMs: number; holdMs: number }[]; rows: { label: string; title: string }[]; audio: boolean; audioName: string; enabled: boolean; }
-export interface EasConfig { enabled: boolean; lat: number | null; lon: number | null; place: string; area: "point" | "county"; zones: string[]; zonesFor: string; minSeverity: "Extreme" | "Severe" | "Moderate" | "Minor"; pollSec: number; position: "bottom" | "top"; rotateSec: number; showSec: number; hideSec: number; contact: string; streamPort: number; keepStream: boolean; }
+export interface EasConfig { enabled: boolean; lat: number | null; lon: number | null; place: string; area: "point" | "county"; zones: string[]; zonesFor: string; minSeverity: "Extreme" | "Severe" | "Moderate" | "Minor"; pollSec: number; position: "bottom" | "top"; rotateSec: number; pageSec: number; showSec: number; hideSec: number; contact: string; streamPort: number; keepStream: boolean; }
 export interface EasAlertCard { id: string; event: string; severity: string; area: string; until: string; headline: string; test?: boolean; }
 export interface EasStatus {
   poll: { at: number | null; ok: boolean; error: string | null; found: number; shown: number };

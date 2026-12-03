@@ -17,7 +17,7 @@ import { formatClock } from "../upnext-ass.js";
 import { rasterize, loadRasterizer } from "../overlays.js";
 import { appLog } from "./app-log.js";
 import {
-  EAS_DEFAULTS, SEVERITIES, severityRank, passesSeverity, alertCardSvg, bannerHeight, cycleOn, streamVersion, testCard,
+  EAS_DEFAULTS, SEVERITIES, severityRank, passesSeverity, alertCardSvg, bannerHeight, cycleOn, cycleTimes, cardPages, showPlan, streamVersion, testCard,
   type AlertCard, type EasConfig, type EasState,
 } from "./eas-alerts.js";
 
@@ -86,6 +86,7 @@ export class EasService {
     if (!Array.isArray(next.zones)) next.zones = [];
     next.pollSec = Math.min(600, Math.max(30, Number(next.pollSec) || 60));
     next.rotateSec = Math.min(60, Math.max(5, Number(next.rotateSec) || 12));
+    next.pageSec = Math.min(30, Math.max(4, Number(next.pageSec) || EAS_DEFAULTS.pageSec));
     next.showSec = Math.min(600, Math.max(10, Number(next.showSec) || 60));
     next.hideSec = Math.min(3600, Math.max(0, Number.isFinite(Number(next.hideSec)) ? Number(next.hideSec) : 300));
     next.position = next.position === "top" ? "top" : "bottom";
@@ -208,12 +209,14 @@ export class EasService {
   /** Where real alerts are in their on/off cycle: on now or not, and when that changes
    *  (null: no alerts, or on the whole time). TVs follow about half a minute later. */
   cycle(): { on: boolean; changesAt: number | null } {
-    const cfg = this.config(), now = Date.now(), n = this.shown().length;
-    if (!n || cfg.hideSec <= 0) return { on: n > 0, changesAt: null };
+    const cfg = this.config(), now = Date.now(), cards = this.shown();
+    if (!cards.length || cfg.hideSec <= 0) return { on: cards.length > 0, changesAt: null };
+    // the "on" stretch runs long enough to page through every alert (as a 1080p channel pages it)
+    const passMs = showPlan(cards.map((c) => cardPages(c, 1920, 1080).length), cfg).totalMs;
     const s = { showSec: cfg.showSec, hideSec: cfg.hideSec, cycleStart: this.cycleStart };
-    const period = (cfg.showSec + cfg.hideSec) * 1000, into = (now - this.cycleStart) % period;
-    const on = cycleOn(s, now);
-    return { on, changesAt: now - into + (on ? cfg.showSec * 1000 : period) };
+    const { show, period } = cycleTimes(s, passMs), into = (now - this.cycleStart) % period;
+    const on = cycleOn(s, now, passMs);
+    return { on, changesAt: now - into + (on ? show : period) };
   }
 
   /** What's on screen right now (alerts, plus the test while it runs). */
@@ -225,7 +228,7 @@ export class EasService {
 
   private writeState(): void {
     const cfg = this.config();
-    const state: EasState = { alerts: this.shown(), position: cfg.position, rotateSec: cfg.rotateSec,
+    const state: EasState = { alerts: this.shown(), position: cfg.position, rotateSec: cfg.rotateSec, pageSec: cfg.pageSec,
       showSec: cfg.showSec, hideSec: cfg.hideSec, cycleStart: this.cycleStart, updatedAt: 0 };
     const json = JSON.stringify(state);
     this.status.alerts = state.alerts;
@@ -337,26 +340,51 @@ function toCard(a: NwsAlert, tz: import("../time.js").Tz): AlertCard {
     until = `until ${day}${formatClock(end, tz)}`;
   }
   const nwsHeadline = a.parameters?.NWSheadline?.[0];
-  const text = (nwsHeadline ? sentenceCase(nwsHeadline) : cleanDescription(a.description ?? "")) || a.headline || "";
+  const places = placeNames(a.areaDesc ?? "");
+  const description = cleanDescription(a.description ?? "", places), instruction = cleanDescription(a.instruction ?? "", places);
+  const text = (nwsHeadline ? sentenceCase(nwsHeadline, places) : description) || a.headline || "";
   // what to do, briefly: the instruction's first two sentences (the rest is usually boilerplate)
-  const todo = (cleanDescription(a.instruction ?? "").match(/[^.!?]+[.!?]+/g) ?? []).slice(0, 2).map((s) => s.trim()).join(" ");
+  const todo = (instruction.match(/[^.!?]+[.!?]+/g) ?? []).slice(0, 2).map((s) => s.trim()).join(" ");
   const area = (a.areaDesc ?? "").split(/;\s*/).filter(Boolean);
   return {
     id: a.id, event: a.event ?? "Alert", severity: a.severity ?? "Unknown",
     area: area.length > 4 ? `${area.slice(0, 4).join("; ")} and ${area.length - 4} more` : area.join("; "),
     until, headline: [sentence(text), todo].filter(Boolean).join(" "),
+    // the banner pages through all of it: the headline, then the full description and instructions
+    text: [sentence(text), nwsHeadline ? sentence(description) : "", sentence(instruction)].filter(Boolean).join(" "),
   };
 }
 /** End with a full stop (headlines often have none). */
 const sentence = (s: string) => (s && !/[.!?]$/.test(s.trim()) ? `${s.trim()}.` : s.trim());
 const PROPER = /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|national weather service)\b/g;
 const dayOfWeek = (ms: number, tz: import("../time.js").Tz) => { const p = localParts(ms, tz); return new Date(Date.UTC(p.y, p.mo, p.da)).getUTCDay(); };
-/** NWS headlines are often in capitals. */
-const sentenceCase = (s: string) => (s === s.toUpperCase()
-  ? s.toLowerCase().replace(PROPER, (w) => w.replace(/\b[a-z]/g, (c) => c.toUpperCase())).replace(/(^|[.!?]\s+)([a-z])/g, (_m, p, c) => p + c.toUpperCase())
-  : s);
-/** Descriptions come with "..." markers, "* " bullets and hard line breaks. */
-const cleanDescription = (s: string) => s.replace(/\.\.\./g, " ").replace(/^\s*\*\s*/gm, "").replace(/\s+/g, " ").trim();
+/** NWS headlines are often in capitals: sentence case, keeping days, months, the alert's
+ *  places ("Harris"), and AM/PM and time zones ("530 PM CST") as they're written. */
+const sentenceCase = (s: string, places: string[] = []) => {
+  if (s !== s.toUpperCase()) return s;
+  let t = s.toLowerCase().replace(PROPER, (w) => w.replace(/\b[a-z]/g, (c) => c.toUpperCase()))
+    .replace(/\b(\d{1,4}) ?(am|pm)\b/g, (_m, n, x) => `${n} ${x.toUpperCase()}`)
+    .replace(/\b([aechmp][sd]t|hst|akst|akdt|chst|utc|nws)\b/g, (z) => z.toUpperCase());
+  for (const name of places) t = t.replace(new RegExp(`\\b${name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g"), name);
+  t = t.replace(/\b([A-Z][a-z]+) (county|counties|parish|parishes)\b/g, (_m, n, w) => `${n} ${w[0].toUpperCase()}${w.slice(1)}`);
+  return t.replace(/(^|[.!?]\s+)([a-z])/g, (_m, p, c) => p + c.toUpperCase());
+};
+/** The places an alert covers, as proper names: "Harris, TX; Inland Harris" → Harris, Inland Harris. */
+const placeNames = (areaDesc: string) => [...new Set(areaDesc.split(/;\s*/).flatMap((x) => {
+  const name = x.replace(/,\s*[A-Z]{2}$/, "").trim();
+  const core = name.replace(/^(inland|coastal|northern|southern|eastern|western|central|northwest|northeast|southwest|southeast|north|south|east|west|upper|lower)\s+/i, "");
+  return /^[A-Z]/.test(name) ? [name, core] : [];
+}))].sort((x, y) => y.length - x.length);
+/** Descriptions come with the product code on the first line ("SVRHGX"), "* " bullets,
+ *  "HAZARD..." style labels, "..." markers and hard line breaks, sometimes in capitals. */
+const cleanDescription = (s: string, places: string[] = []) => {
+  const t = s
+    .replace(/^\s*[A-Z]{3}[A-Z0-9]{2,3}\s*\n/, "")
+    .replace(/^\s*\*\s*/gm, "")
+    .replace(/^([A-Z][A-Z /]{1,40}?)\.\.\./gm, (_m, l: string) => `${l[0]}${l.slice(1).toLowerCase()}: `)
+    .replace(/\.\.\./g, " ").replace(/\s+/g, " ").trim();
+  return s === s.toUpperCase() ? sentenceCase(t.toUpperCase(), places) : t;
+};
 
 export function registerEasRoutes(app: FastifyInstance, eas: EasService): void {
   app.get("/api/eas", async () => ({ config: eas.config(), status: { ...eas.status, cycle: eas.cycle() }, severities: SEVERITIES }));
