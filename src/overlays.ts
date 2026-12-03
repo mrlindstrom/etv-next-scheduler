@@ -966,7 +966,8 @@ export interface OverlayResult { items: number; rendered: number; problems: stri
 /** Turn the engine's overlay refs into graphics layers on the playout items. */
 export async function applyOverlays(
   items: PlayoutItem[], refs: Map<string, string[]>, labels: Record<string, ItemLabel>, guide: GuideEntry[], tz: Tz, opts: OverlayBuildOptions,
-  /** progress lines for the build log ("overlays: 12 of 40 animated clips ready…") */
+  /** progress lines for the build log ("overlays: 12 animated overlay clips ready so far…"; items find
+   *  their clips as they're worked through, in parallel, so the total is known only at the end) */
   report?: (msg: string) => void,
   /** library details for a file (legacy graphics elements' MediaItem_* variables) */
   itemInfo?: (path: string) => LegacyItemData | null,
@@ -1084,7 +1085,7 @@ export async function applyOverlays(
     const now = Date.now();
     if (now - lastReport < 5000 && clipsDone < clips.size) return;
     lastReport = now;
-    if (clipsDone < clips.size) report(`overlays: ${clipsDone} of ${clips.size} animated overlay clips ready (${clipsMade} newly drawn, ${CLIP_JOBS} at a time)…`);
+    if (clipsDone < clips.size) report(`overlays: ${clipsDone} animated overlay clips ready so far (${clipsMade} newly drawn); still finding and drawing more, ${CLIP_JOBS} at a time…`);
   };
   const clipFor = (o: Overlay, v: OverlayVars, shift = { x: 0, y: 0 }, part?: "out") => {
     const k = `${o.id}|${JSON.stringify(o.layers)}|${JSON.stringify(drawnKey(o, v))}|${shift.x},${shift.y}|${part ?? ""}`;
