@@ -990,13 +990,16 @@ export async function applyOverlays(
   const missing = new Set<string>();
   const assets = new Map<string, { data: string; mime: string } | null>();
   if (opts.picturesDir) setOverlayPicturesDir(opts.picturesDir);
+  if (opts.examplesDir) setOverlayExamplesDir(opts.examplesDir); // builds run in a worker, which has its own copy of this setting
   // names `match:` layers looked for and didn't find (reported once, at the end)
   const unmatched = new Set<string>();
+  // image sources with no file (reported once each)
+  const noFile = new Set<string>();
   const readAsset = (src: string, quiet = false) => {
     const p = assetPath(src, opts.assetsDir, opts.channelLogo);
     if (!p) {
       if (src.startsWith(MATCH_PREFIX)) { if (!quiet && src.length > MATCH_PREFIX.length) unmatched.add(src.slice(MATCH_PREFIX.length)); }
-      else out.problems.push("the channel has no logo file for its logo overlay");
+      else if (!noFile.has(src)) { noFile.add(src); out.problems.push(src === CHANNEL_LOGO ? "the channel has no logo file for its logo overlay" : `image ${src} isn't on this machine`); }
       return null;
     }
     if (!assets.has(p)) {
