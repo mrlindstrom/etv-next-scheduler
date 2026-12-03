@@ -82,6 +82,8 @@ export class EasService {
     if (next.lon !== null && (!Number.isFinite(next.lon) || Math.abs(next.lon) > 180)) throw new Error("Longitude must be a number between -180 and 180.");
     if (next.enabled && (next.lat === null || next.lon === null)) throw new Error("Set the location first: alerts are looked up for a point (latitude and longitude).");
     if (!SEVERITIES.includes(next.minSeverity)) next.minSeverity = "Severe";
+    next.area = next.area === "county" ? "county" : "point";
+    if (!Array.isArray(next.zones)) next.zones = [];
     next.pollSec = Math.min(600, Math.max(30, Number(next.pollSec) || 60));
     next.rotateSec = Math.min(60, Math.max(5, Number(next.rotateSec) || 12));
     next.showSec = Math.min(600, Math.max(10, Number(next.showSec) || 60));
@@ -130,11 +132,32 @@ export class EasService {
     return body;
   }
 
+  /** The county and zone codes around a point (TXC201, TXZ213…), for "whole county". */
+  private async zonesFor(lat: number, lon: number): Promise<string[]> {
+    const p = (await this.nws(`/points/${lat.toFixed(4)},${lon.toFixed(4)}`))?.properties ?? {};
+    const code = (u: unknown) => (typeof u === "string" ? u.split("/").pop() ?? "" : "");
+    const zones = [...new Set([p.county, p.forecastZone, p.fireWeatherZone].map(code).filter((z) => /^[A-Z]{2}[CZ]\d{3}$/.test(z)))];
+    if (!zones.some((z) => z[2] === "C")) throw new Error("The National Weather Service didn't say which county this point is in, so alerts can't be checked for the whole county. Try \"Just this location\".");
+    return zones;
+  }
+
+  /** The NWS alerts query for the chosen area (looks up the county's codes when the point changed). */
+  private async alertsPath(cfg: EasConfig): Promise<string> {
+    const pt = `${cfg.lat!.toFixed(4)},${cfg.lon!.toFixed(4)}`;
+    if (cfg.area !== "county") return `/alerts/active?point=${pt}`;
+    if (cfg.zonesFor !== pt || !cfg.zones.length) {
+      const zones = await this.zonesFor(cfg.lat!, cfg.lon!);
+      this.store.setEasConfig({ ...cfg, zones, zonesFor: pt });
+      cfg = this.config();
+    }
+    return `/alerts/active?zone=${cfg.zones.join(",")}`;
+  }
+
   async poll(): Promise<void> {
     const cfg = this.config();
     if (!cfg.enabled || cfg.lat === null || cfg.lon === null) { this.alerts = []; this.writeState(); return; }
     try {
-      const body = await this.nws(`/alerts/active?point=${cfg.lat.toFixed(4)},${cfg.lon.toFixed(4)}`);
+      const body = await this.nws(await this.alertsPath(cfg));
       const all: NwsAlert[] = (body?.features ?? []).map((f: any) => f?.properties).filter(Boolean);
       const now = Date.now();
       const tz = this.store.get().tz;

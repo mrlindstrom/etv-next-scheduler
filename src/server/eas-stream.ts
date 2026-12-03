@@ -118,7 +118,8 @@ const server = http.createServer((req, res) => {
     try {
       while (open) {
         if (!res.write(await frameAt(w, h, Date.now())) && open) {
-          await new Promise<void>((r) => { res.once("drain", r); res.once("close", r); });
+          // whichever comes first; the other listener goes too, or one stays behind per wait
+          await new Promise<void>((r) => { const done = () => { res.off("drain", done); res.off("close", done); r(); }; res.on("drain", done); res.on("close", done); });
         }
       }
     } catch (e) { log(`frame failed: ${(e as Error).message}`); res.destroy(); }

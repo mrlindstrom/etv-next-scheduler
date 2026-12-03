@@ -113,9 +113,23 @@ export function Alerts() {
             {cfg.place && <span className="ok">✓ {cfg.place}</span>}
           </div>
           <p className="muted" style={{ fontSize: 12, marginTop: -6 }}>
-            Alerts are looked up for this point, so it gets every alert for the zone and county it's in. To find your coordinates, right-click
-            your home in Google Maps and click the numbers at the top of the menu to copy them.
+            To find your coordinates, right-click your home in Google Maps and click the numbers at the top of the menu to copy them.
             {!window.isSecureContext && <> (“Use this device's location” only works when this page is opened as <code>localhost</code> or over https.)</>}
+          </p>
+
+          <label>Alert area
+            <select value={cfg.area ?? "point"} onChange={(e) => set({ area: e.target.value as EasConfig["area"] })}>
+              <option value="point">Just this location</option>
+              <option value="county">The whole county</option>
+            </select>
+          </label>
+          <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+            {(cfg.area ?? "point") === "point"
+              ? <>Only alerts whose area covers this point. Storm warnings (severe thunderstorm, tornado, flash flood) are drawn around
+                  the storm's path, so one listed for your county can miss you by a few miles, and won't show. This is how weather radios and phone alerts work.</>
+              : <>Every alert for the county this point is in{cfg.place.includes("County") ? <> ({cfg.place.split(" · ").pop()})</> : null}, plus advisories
+                  for the point's own forecast zone. You'll see storm warnings anywhere in the county, including storms
+                  well away from you, like a local TV station's crawl.</>}
           </p>
 
           <label>Alerts to show

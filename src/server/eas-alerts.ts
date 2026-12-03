@@ -23,6 +23,14 @@ export interface EasConfig {
   lon: number | null;
   /** the place name NWS gave for the point, shown on the page */
   place: string;
+  /** "point": alerts whose area covers the point (storm warnings are drawn around the
+   *  storm's path, so one for the county can miss it); "county": everything for the
+   *  point's county, plus its forecast and fire weather zones */
+  area: "point" | "county";
+  /** the county and zone codes for "county" (from NWS, looked up when the point changes) */
+  zones: string[];
+  /** the point `zones` were looked up for ("lat,lon") */
+  zonesFor: string;
   /** the least severe alert that goes on screen */
   minSeverity: "Extreme" | "Severe" | "Moderate" | "Minor";
   /** how often NWS is asked (seconds) */
@@ -44,7 +52,7 @@ export interface EasConfig {
 }
 
 export const EAS_DEFAULTS: EasConfig = {
-  enabled: false, lat: null, lon: null, place: "", minSeverity: "Severe", pollSec: 60, position: "bottom", rotateSec: 12,
+  enabled: false, lat: null, lon: null, place: "", area: "point", zones: [], zonesFor: "", minSeverity: "Severe", pollSec: 60, position: "bottom", rotateSec: 12,
   showSec: 60, hideSec: 300, contact: "", streamPort: 0, keepStream: false,
 };
 
