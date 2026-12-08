@@ -493,6 +493,9 @@ export class SqliteResolver implements ContentResolver {
       for (const r of this.db.prepare(sql).all() as any[]) {
         if (!r.path) continue; // unplayable
         const st = streams.get(r.versionId);
+        // a video file whose only streams are sound (an audio-only .ts recording, a broken
+        // rip): next can't play it and airs the fallback image for the whole slot
+        if (st && !st.picture && kind !== "song" && kind !== "image") continue;
         const sb = r.showMetaId != null ? showBits.get(r.showMetaId) : undefined;
         const row: Row = {
           id: r.id, versionId: r.versionId, path: r.path,
@@ -710,16 +713,19 @@ export class SqliteResolver implements ContentResolver {
   }
 
   // stream-derived fields per MediaVersion for one kind
-  private loadStreams(kindTable: string, versionFk: string, ids: string | null = null): Map<number, { codec?: string; bits?: number; dynamicRange?: string; langs: string[]; langTags: string[]; subLangs: string[]; subLangTags: string[] }> {
+  private loadStreams(kindTable: string, versionFk: string, ids: string | null = null): Map<number, { picture: boolean; codec?: string; bits?: number; dynamicRange?: string; langs: string[]; langTags: string[]; subLangs: string[]; subLangTags: string[] }> {
     const map = new Map<number, any>();
     if (!this.tableExists("MediaStream")) return map;
+    const attached = this.columnExists("MediaStream", "AttachedPic") ? "s.AttachedPic" : "0";
     const sql = `SELECT mv.Id AS vid, s.MediaStreamKind AS kind, s.Codec AS codec, s.Language AS lang,
-                        s.BitsPerRawSample AS bits, s.ColorTransfer AS ct, s.ColorSpace AS cs, s.ColorPrimaries AS cp
+                        s.BitsPerRawSample AS bits, s.ColorTransfer AS ct, s.ColorSpace AS cs, s.ColorPrimaries AS cp,
+                        ${attached} AS pic
                  FROM ${kindTable} kt JOIN MediaVersion mv ON mv.${versionFk} = kt.Id
                  JOIN MediaStream s ON s.MediaVersionId = mv.Id${ids ? ` WHERE kt.Id IN ${ids}` : ""}`;
     for (const r of this.db.prepare(sql).all() as any[]) {
       let e = map.get(r.vid);
-      if (!e) { e = { langs: [], langTags: [], subLangs: [], subLangTags: [] }; map.set(r.vid, e); }
+      if (!e) { e = { picture: false, langs: [], langTags: [], subLangs: [], subLangTags: [] }; map.set(r.vid, e); }
+      if (r.kind === 1 && !r.pic) e.picture = true; // cover art embedded in a sound file isn't a picture to play
       if (r.kind === 1) { // video
         if (r.codec && !e.codec) e.codec = String(r.codec).toLowerCase();
         if (r.bits && !e.bits) e.bits = r.bits;
