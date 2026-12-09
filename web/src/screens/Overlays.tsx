@@ -30,6 +30,11 @@ const HIDDEN: LayerState = { ...FULL, opacity: 0 };
 
 const AW = 1920, AH = 1080;
 const SAFE = 0.05; // title-safe margin
+// channel kinds that don't schedule their own items, so overlays ticked for them aren't drawn
+const NO_OVERLAYS: Record<string, { short: string; long: string }> = {
+  timeshift: { short: "time-shift: shows the overlays of the channel it copies", long: "a time-shift channel plays the channel it copies as it is, so this overlay won't show on it. Tick the channel it copies instead." },
+  remote: { short: "remote stream: overlays aren't drawn", long: "a remote stream channel relays the stream as it is, so this overlay won't show on it." },
+};
 const FONTS = ["Arial", "Arial Black", "Impact", "Segoe UI", "Verdana", "Tahoma", "Trebuchet MS", "Georgia", "Times New Roman", "Courier New", "Comic Sans MS"];
 type Layer = OverlayLayer;
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -842,9 +847,13 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
                   <p className="muted" style={{ margin: "4px 0 8px" }}>Shown over every programme on these channels. To use it on just one block or grid show, pick it in that block's settings. Rebuild a channel after changing this.</p>
                   <div className="ov-chans">
                     {channels.map((c) => (
-                      <label key={c.name} className="ov-inline"><input type="checkbox" checked={on.has(c.name)} onChange={(e) => toggleChannel(c.name, e.target.checked)} /> {c.meta?.number ? `${c.meta.number} ` : ""}{c.name}</label>
+                      <label key={c.name} className="ov-inline"><input type="checkbox" checked={on.has(c.name)} onChange={(e) => toggleChannel(c.name, e.target.checked)} /> {c.meta?.number ? `${c.meta.number} ` : ""}{c.name}
+                        {NO_OVERLAYS[c.mode ?? ""] && <span className="muted" style={{ fontSize: 12 }}> ({NO_OVERLAYS[c.mode ?? ""].short})</span>}</label>
                     ))}
                   </div>
+                  {channels.filter((c) => on.has(c.name) && NO_OVERLAYS[c.mode ?? ""]).map((c) => (
+                    <p key={c.name} className="warn" style={{ fontSize: 12, margin: "8px 0 0" }}>⚠ {c.name}: {NO_OVERLAYS[c.mode ?? ""].long}</p>
+                  ))}
                   <div className="row" style={{ marginTop: 8, gap: 6 }}>
                     <button onClick={() => navigate("build")}>Go to Build →</button>
                     <button onClick={() => navigate("troubleshoot", { tab: "overlays", overlay: ov.id })} title="Play the moment it appears on a channel, through ErsatzTV next">Test on a channel →</button>

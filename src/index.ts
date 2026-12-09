@@ -40,16 +40,20 @@ export interface ChannelBuildRequest {
 export async function buildChannel(req: ChannelBuildRequest): Promise<{ file: string; itemCount: number; guide: import("./engine.js").GuideEntry[]; progress: Record<string, number>; xmltv?: string; overlayProblems?: string[] }> {
   const src = await readFile(req.configPath, "utf8");
   const mod = moduleForFile(req.configPath);
+  // neither of these schedules its own items, so overlays ticked for the channel aren't drawn: say so
+  const ticked = req.options.overlays?.channel?.length ?? 0;
   // a time-shift channel copies its source's playout instead of scheduling
   if (mod.id === "timeshift") {
     const r = await buildTimeshift(src, req.outputDir, req.options.startMs, req.options.finishMs, req.options.tz, req.sourceXmltv,
       { name: req.options.upNext?.channelName, number: req.options.upNext?.channelNumber });
-    return { file: r.file, itemCount: r.itemCount, guide: [], progress: {}, xmltv: r.xmltv };
+    const overlayProblems = ticked ? ["a time-shift channel plays the channel it copies as it is, with that channel's overlays, so the overlays ticked for this one aren't drawn. Tick them on the channel it copies."] : undefined;
+    return { file: r.file, itemCount: r.itemCount, guide: [], progress: {}, xmltv: r.xmltv, overlayProblems };
   }
   // a remote stream channel relays a live stream (guide passed through or repeated)
   if (mod.id === "remote") {
     const r = await buildRemote(src, req.outputDir, req.options.startMs, req.options.finishMs, req.options.tz);
-    return { file: r.file, itemCount: r.itemCount, guide: r.guide, progress: {}, xmltv: r.xmltv };
+    const overlayProblems = ticked ? ["a remote stream channel relays the stream as it is, so the overlays ticked for it aren't drawn."] : undefined;
+    return { file: r.file, itemCount: r.itemCount, guide: r.guide, progress: {}, xmltv: r.xmltv, overlayProblems };
   }
   const doc = mod.compile(src);
   const engine = new SchedulingEngine(doc, req.resolver, req.options);
