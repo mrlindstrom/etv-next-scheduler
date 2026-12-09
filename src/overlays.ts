@@ -997,6 +997,9 @@ export async function applyOverlays(
   // ms, so a show starting as the last one ends can look a hair inside it
   const SLACK_MS = 5;
   const missing = new Set<string>();
+  // overlays skipped on filler for being "shows only", and those that fit some item:
+  // one that never fit anything is reported (a channel whose blocks are all off the guide)
+  const showsOnly = new Map<string, string>(), fits = new Set<string>();
   const assets = new Map<string, { data: string; mime: string } | null>();
   if (opts.picturesDir) setOverlayPicturesDir(opts.picturesDir);
   if (opts.examplesDir) setOverlayExamplesDir(opts.examplesDir); // builds run in a worker, which has its own copy of this setting
@@ -1152,7 +1155,10 @@ export async function applyOverlays(
       if (o.timing?.mode === "media") {
         // only over its own file (a channel can list it too; it still waits for the file), filler or not
         if (!path || !o.timing.media?.path || mediaKey(path) !== mediaKey(o.timing.media.path)) continue;
-      } else if (filler ? !(o.duringFiller || o.fillerOnly) : o.fillerOnly) continue;
+      } else if (filler ? !(o.duringFiller || o.fillerOnly) : o.fillerOnly) {
+        if (filler) showsOnly.set(ref, o.name || ref);
+        continue;
+      } else fits.add(ref);
       if (!inSeason(o.season, s, tz)) continue;
       // a legacy graphics element: filled in for this item, as legacy did
       if (o.legacy) {
@@ -1237,6 +1243,9 @@ export async function applyOverlays(
   await Promise.all(jobs);
   if (clips.size) report?.(`overlays: ${clips.size} animated overlay clip${clips.size === 1 ? "" : "s"} ready — ${clipsMade} newly drawn, ${clips.size - clipsMade} reused — in ${Math.round((Date.now() - t0) / 100) / 10} s`);
   for (const m of missing) out.problems.push(`overlay "${m}" isn't in the overlay library`);
+  for (const [id, name] of showsOnly) if (!fits.has(id)) {
+    out.problems.push(`"${name}" is shown over shows only, but everything it was on here plays as filler (a block left out of the guide plays as filler), so it never appeared — show the block in the guide, or set the overlay's "Show over" to include commercials and bumpers`);
+  }
   if (unmatched.size) {
     const names = [...unmatched].sort((a, b) => a.localeCompare(b));
     out.problems.push(`no picture in the overlay pictures folder matched ${names.slice(0, 8).map((n) => `"${n}"`).join(", ")}${names.length > 8 ? ` and ${names.length - 8} more` : ""} — add pictures with those names (Overlays → Pictures), or give the layer a fallback`);
