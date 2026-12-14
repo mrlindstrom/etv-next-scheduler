@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, category, CATEGORY_COLORS, type Pod, type PodType, type ContentSource, type LibraryInfo, type PodPreview } from "../api.js";
 import { CollectionField } from "../SchemaForm.js";
+import { OverlayPicker } from "../OverlayPicker.js";
 
 const nameOf = (p: string) => p.split(/[\\/]/).pop() ?? p;
 const slug = (s: string) => s.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
@@ -144,6 +145,61 @@ function SourceList({ label, items, onChange, libraries, note }: { label: string
   );
 }
 
+// --- a break's kinds of commercials ----------------------------------------
+// Each kind plays a number of items, about a number of minutes, or (when the break
+// fills to a length) a share of whatever's left.
+interface BreakPart { source: ContentSource; count?: number; minutes?: number }
+type PartMode = "count" | "minutes" | "share";
+const partMode = (x: BreakPart, target: boolean): PartMode => x.minutes ? "minutes" : x.count || !target ? "count" : "share";
+
+function BreakParts({ cfg, patchCfg, libraries }: { cfg: any; patchCfg: (c: any) => void; libraries: LibraryInfo[] }) {
+  const parts: BreakPart[] = cfg.parts ?? [];
+  const target = !!cfg.target;
+  const set = (v: BreakPart[]) => patchCfg({ parts: v });
+  const upd = (i: number, x: BreakPart) => set(parts.map((y, j) => j === i ? x : y));
+  const move = (i: number, d: number) => { const v = [...parts]; [v[i], v[i + d]] = [v[i + d], v[i]]; set(v); };
+  const setMode = (i: number, m: PartMode) => {
+    const x = parts[i];
+    upd(i, { source: x.source, ...(m === "count" ? { count: x.count || 2 } : m === "minutes" ? { minutes: x.minutes || 1 } : {}) });
+  };
+  return (
+    <div className="pod-field">
+      <div className="pod-field-head"><b>Commercials</b><button onClick={() => set([...parts, { source: emptySource(), count: 2 }])}>+ add a kind</button></div>
+      <p className="muted" style={{ fontSize: 12, margin: "0 0 8px" }}>
+        Each kind of commercial plays in turn, from top to bottom{cfg.shuffleParts ? " (or in a shuffled order, below)" : ""}.
+        {target ? " A kind set to “a share of what's left” splits whatever time the other kinds leave of the target length." : ""}
+      </p>
+      {parts.map((x, i) => {
+        const m = partMode(x, target);
+        return (
+          <div key={i} className="src-row">
+            <div style={{ flex: 1 }}>
+              <SourceEditor value={x.source} libraries={libraries} onChange={(v) => upd(i, { ...x, source: v })} />
+              <div className="src-count">Play
+                <select value={m} onChange={(e) => setMode(i, e.target.value as PartMode)}>
+                  <option value="count">a number of commercials</option>
+                  <option value="minutes">about a number of minutes</option>
+                  {target && <option value="share">a share of what's left</option>}
+                </select>
+                {m === "count" && <><input type="number" min={1} value={x.count ?? 1} onChange={(e) => upd(i, { source: x.source, count: Math.max(1, Number(e.target.value) || 1) })} />commercials</>}
+                {m === "minutes" && <><input type="number" min={0.25} step={0.25} value={x.minutes ?? 1} onChange={(e) => upd(i, { source: x.source, minutes: Math.max(0.25, Number(e.target.value) || 1) })} />minutes</>}
+              </div>
+            </div>
+            <div className="part-moves">
+              <button className="src-del" title="move up" disabled={i === 0} onClick={() => move(i, -1)}>▲</button>
+              <button className="src-del" title="move down" disabled={i === parts.length - 1} onClick={() => move(i, 1)}>▼</button>
+              <button className="src-del" title="remove" onClick={() => set(parts.filter((_, j) => j !== i))}>✕</button>
+            </div>
+          </div>
+        );
+      })}
+      {parts.length > 1 && (
+        <label className="switch"><input type="checkbox" checked={!!cfg.shuffleParts} onChange={(e) => patchCfg({ shuffleParts: e.target.checked || undefined })} /> Shuffle the order of these kinds each break</label>
+      )}
+    </div>
+  );
+}
+
 const TYPE_LABEL: Record<PodType, string> = { show: "Show pods", break: "Break pods", filler: "Filler pods" };
 
 export function Pods() {
@@ -266,16 +322,30 @@ export function Pods() {
             {draft.type === "break" && (
               <div className="pod-editor">
                 <div className="pod-field"><b>Lead-in bumper (“be right back”)</b><SourceEditor role="bumper" defaultPhrase="be right back" value={draft.config.leadIn ?? bumperSource("be right back")} libraries={libraries} onChange={(v) => patchCfg({ leadIn: v })} /></div>
-                <div className="pod-field"><b>Commercials</b><SourceEditor value={draft.config.body ?? emptySource()} libraries={libraries} onChange={(v) => patchCfg({ body: v })} /></div>
+                {draft.config.parts?.length
+                  ? <BreakParts cfg={draft.config} patchCfg={patchCfg} libraries={libraries} />
+                  : <div className="pod-field">
+                      <div className="pod-field-head"><b>Commercials</b>
+                        <button title="Mix commercials from several collections, each with its own count or minutes" onClick={() => patchCfg({
+                          parts: [{ source: draft.config.body ?? emptySource(), ...(draft.config.target ? {} : { count: draft.config.bodyCount ?? 4 }) }, { source: emptySource(), count: 2 }],
+                          body: undefined, bodyCount: undefined,
+                        })}>+ add another kind</button>
+                      </div>
+                      <SourceEditor value={draft.config.body ?? emptySource()} libraries={libraries} onChange={(v) => patchCfg({ body: v })} />
+                    </div>}
                 <div className="row">
-                  <label>Fill mode
-                    <select value={draft.config.target ? "target" : "count"} onChange={(e) => patchCfg(e.target.value === "target" ? { target: draft.config.target || "2 minutes", bodyCount: undefined } : { target: undefined, bodyCount: draft.config.bodyCount ?? 4 })}>
-                      <option value="count">Fixed count</option><option value="target">Fill to length</option>
+                  <label>{draft.config.parts?.length ? "Break length" : "Fill mode"}
+                    <select value={draft.config.target ? "target" : "count"} onChange={(e) => patchCfg(e.target.value === "target"
+                      ? { target: draft.config.target || "2 minutes", bodyCount: undefined }
+                      : { target: undefined, ...(draft.config.parts?.length ? {} : { bodyCount: draft.config.bodyCount ?? 4 }) })}>
+                      {draft.config.parts?.length
+                        ? <><option value="count">What the kinds add up to</option><option value="target">Fill to length</option></>
+                        : <><option value="count">Fixed count</option><option value="target">Fill to length</option></>}
                     </select>
                   </label>
                   {draft.config.target
                     ? <label>Target length<input value={draft.config.target} onChange={(e) => patchCfg({ target: e.target.value })} placeholder="2 minutes" /></label>
-                    : <label>Commercials<input type="number" value={draft.config.bodyCount ?? 4} onChange={(e) => patchCfg({ bodyCount: Number(e.target.value) })} /></label>}
+                    : !draft.config.parts?.length && <label>Commercials<input type="number" value={draft.config.bodyCount ?? 4} onChange={(e) => patchCfg({ bodyCount: Number(e.target.value) })} /></label>}
                   <label>No-repeat within<input value={draft.config.noRepeat ?? ""} placeholder="30 minutes" onChange={(e) => patchCfg({ noRepeat: e.target.value || undefined })} /></label>
                 </div>
                 <div className="pod-field"><b>Lead-out bumper (“back to”)</b><SourceEditor role="bumper" defaultPhrase="back to" value={draft.config.leadOut ?? bumperSource("back to")} libraries={libraries} onChange={(v) => patchCfg({ leadOut: v })} /></div>
@@ -335,6 +405,10 @@ export function Pods() {
                     <label className="switch"><input type="checkbox" checked={!!draft.config.upNext} onChange={(e) => patchCfg({ upNext: e.target.checked ? { kind: "next_bumper", phrase: "up next", type: "other_video", order: "shuffle" } : undefined })} /> enabled</label>
                   </div>
                   {draft.config.upNext && <SourceEditor role="upnext" defaultPhrase="up next" value={draft.config.upNext} libraries={libraries} onChange={(v) => patchCfg({ upNext: v })} />}
+                </div>
+                <div className="pod-field"><b>Overlays during this show</b>
+                  <OverlayPicker value={draft.config.overlays ?? []} onChange={(v) => patchCfg({ overlays: v.length ? v : undefined })} empty="Just the channel's own" />
+                  <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>Shown whenever this show pod airs, on top of the channel's overlays. Set an overlay's timing to “Always on” to keep it up for the whole show; its “Show over” setting decides whether it also stays up over the commercials and bumpers.</p>
                 </div>
                 <div className="pod-field"><b>Tail filler (pads to the clock boundary)</b>
                   <div className="row">

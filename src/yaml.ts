@@ -78,6 +78,8 @@ export interface PodSlot {
   content: string;      // content key to draw from
   count?: number;       // fixed number of items (default 1 unless fill)
   fill?: boolean;       // fill remaining break time with this content
+  duration?: string;    // fill about this long from this content, e.g. "1 minute" (its own share)
+  shuffle?: boolean;    // this slot trades places with the pod's other shuffled slots each break
   noRepeat?: string;    // don't reuse an item seen within this window, e.g. "30 minutes"
   fillerKind?: FillerKind;
 }
@@ -86,6 +88,7 @@ export interface PodDef {
   target?: string;      // desired total break length, e.g. "2 minutes"
   tolerance?: string;   // acceptable over/under when filling, e.g. "15 seconds"
   maxItems?: number;    // hard cap on items in the pod
+  shuffle?: boolean;    // play the `shuffle` slots in a new order each break
   slots: PodSlot[];
 }
 
@@ -303,9 +306,10 @@ export function loadPlayout(src: string): PlayoutDoc {
   for (const p of doc.pods ?? doc.pod_defs ?? []) {
     pods[p.key] = {
       key: p.key, target: p.target != null ? String(p.target) : undefined,
-      tolerance: p.tolerance != null ? String(p.tolerance) : undefined, maxItems: p.max_items,
+      tolerance: p.tolerance != null ? String(p.tolerance) : undefined, maxItems: p.max_items, shuffle: !!p.shuffle,
       slots: (p.slots ?? []).map((s: any) => ({
         content: s.content, count: s.count, fill: !!s.fill,
+        duration: s.duration != null ? String(s.duration) : undefined, shuffle: !!s.shuffle,
         noRepeat: s.no_repeat != null ? String(s.no_repeat) : undefined, fillerKind: s.filler_kind,
       })),
     };

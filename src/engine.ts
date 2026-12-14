@@ -789,15 +789,45 @@ export class SchedulingEngine {
     if (targetMs != null && wantMs != null && wantMs > targetMs) targetMs = maxMs != null ? Math.min(wantMs, maxMs) : wantMs;
     if (targetMs != null && maxMs != null && maxMs < targetMs) { targetMs = maxMs; tolMs = 0; }
 
-    // Phase A: select fixed (count) slots; remember durations to reserve budget.
-    const picks: { content: string; fillerKind?: FillerKind; items: MediaItem[]; fill: boolean; noRepeatMs: number }[] = [];
+    // Draw about `per` ms from a slot's content (within the tolerance) into it.
+    type Pick = { content: string; fillerKind?: FillerKind; items: MediaItem[]; fill: boolean; noRepeatMs: number; shuffle: boolean };
+    const fillTo = async (slot: Pick, per: number): Promise<number> => {
+      const e = await this.enumerator(slot.content);
+      let acc = 0, guard = 0, skipped = 0, recent = 0;
+      while (e && !e.isEmpty && guard++ < 500) {
+        const cand = e.peek(); if (!cand) break;
+        // aired too recently: pass over it here, so the length check below is about
+        // the item that's actually taken (until everything has been passed over once)
+        const last = this.lastPlayed.get(cand.id);
+        if (slot.noRepeatMs > 0 && last != null && this.nowMs - last < slot.noRepeatMs && ++recent <= e.size) { e.next(); continue; }
+        if (acc + cand.durationMs > per + tolMs) {
+          // the next item would overshoot: done once the break is mostly full;
+          // otherwise pass over it (e.g. a 10-minute bumper in a 3-minute break)
+          // and try the next one
+          if (acc >= per * 0.75 || ++skipped > Math.min(e.size, 50)) break;
+          e.next(); continue;
+        }
+        const it = e.next(); if (!it) break;
+        slot.items.push(it); acc += it.durationMs;
+      }
+      return acc;
+    };
+
+    // Phase A: select fixed (count) slots and slots with their own length; remember
+    // durations to reserve budget.
+    const picks: Pick[] = [];
     let fixedDur = 0;
     const fillSlots: number[] = [];
     for (const slot of pod.slots) {
       const noRepeatMs = slot.noRepeat ? parseDurationMs(slot.noRepeat) : 0;
-      const entry = { content: slot.content, fillerKind: slot.fillerKind, items: [] as MediaItem[], fill: !!slot.fill, noRepeatMs };
+      const entry = { content: slot.content, fillerKind: slot.fillerKind, items: [] as MediaItem[], fill: !!slot.fill, noRepeatMs, shuffle: !!slot.shuffle };
       if (slot.fill) { fillSlots.push(picks.length); }
-      else {
+      else if (slot.duration) {
+        // its own length, cut short when the break has to be shorter than planned
+        let want = parseDurationMs(slot.duration);
+        if (maxMs != null) want = Math.min(want, Math.max(0, maxMs - fixedDur));
+        if (want > 0) fixedDur += await fillTo(entry, want);
+      } else {
         const e = await this.enumerator(slot.content);
         const n = slot.count ?? 1;
         for (let i = 0; i < n && !e.isEmpty; i++) { const it = this.pickNonRepeating(e, noRepeatMs); if (it) { entry.items.push(it); fixedDur += it.durationMs; } }
@@ -808,26 +838,21 @@ export class SchedulingEngine {
     // Phase B: fill the remaining budget across fill slots.
     if (targetMs != null && fillSlots.length) {
       const per = Math.max(0, targetMs - fixedDur) / fillSlots.length;
-      for (const idx of fillSlots) {
-        const slot = picks[idx];
-        const e = await this.enumerator(slot.content);
-        let acc = 0, guard = 0, skipped = 0;
-        while (e && !e.isEmpty && guard++ < 500) {
-          const cand = e.peek(); if (!cand) break;
-          if (acc + cand.durationMs > per + tolMs) {
-            // the next item would overshoot: done once the break is mostly full;
-            // otherwise pass over it (e.g. a 10-minute bumper in a 3-minute break)
-            // and try the next one
-            if (acc >= per * 0.75 || ++skipped > Math.min(e.size, 50)) break;
-            e.next(); continue;
-          }
-          const it = this.pickNonRepeating(e, slot.noRepeatMs); if (!it) break;
-          slot.items.push(it); acc += it.durationMs;
-        }
-      }
+      for (const idx of fillSlots) await fillTo(picks[idx], per);
     } else {
       // no target: fill slots contribute a single item each
       for (const idx of fillSlots) { const e = await this.enumerator(picks[idx].content); const it = e && !e.isEmpty ? this.pickNonRepeating(e, picks[idx].noRepeatMs) : undefined; if (it) picks[idx].items.push(it); }
+    }
+
+    // Shuffled slots trade places (the others, e.g. the bumpers, stay put). Seeded by
+    // the break's start, so a rebuild airs the same order.
+    if (pod.shuffle) {
+      const at = picks.map((p, i) => (p.shuffle ? i : -1)).filter((i) => i >= 0);
+      const order = at.map((i) => picks[i]);
+      let s = ((this.opts.seed ?? 1) ^ Math.floor(this.nowMs / 1000)) >>> 0;
+      const rand = () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+      at.forEach((i, k) => { picks[i] = order[k]; });
     }
 
     // Phase C: emit in slot order.

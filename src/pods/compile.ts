@@ -66,7 +66,8 @@ export class Compiler {
   private usesShowCtx(p: Pod): boolean {
     if (p.type !== "break") return false;
     const c = p.config as BreakPodConfig;
-    return c.leadIn?.kind === "show_bumper" || c.leadOut?.kind === "show_bumper" || (c.body as any)?.kind === "show_bumper";
+    return c.leadIn?.kind === "show_bumper" || c.leadOut?.kind === "show_bumper" || (c.body as any)?.kind === "show_bumper"
+      || !!c.parts?.some((x) => x.source?.kind === "show_bumper");
   }
   /** Does a show pod's up-next bumper depend on the NEXT scheduled show's title? */
   private usesNextCtx(p: Pod): boolean {
@@ -132,6 +133,27 @@ export class Compiler {
     const base = showTitle ? podKey(`${showTitle}_${p.id}`) : podKey(p.id);
     const ctx = { showTitle };
     const leadIn = this.sourceKey(c.leadIn, `${base}_BE_BACK`, ctx);
+    const parts = (c.parts ?? []).filter((x) => x?.source);
+    if (parts.length) {
+      // several kinds of commercials: a pod, each part a slot with its own count, its
+      // own minutes, or (with a target) a share of what's left; shuffled ones trade places
+      const leadOut = this.sourceKey(c.leadOut, `${base}_BACK_TO`, ctx);
+      const nr = c.noRepeat ? { no_repeat: c.noRepeat } : {};
+      const slots: Dict[] = [];
+      if (leadIn) slots.push({ content: leadIn, count: 1 });
+      parts.forEach((x, i) => {
+        const content = this.sourceKey(x.source, `${base}_COMMERCIALS_${i + 1}`, ctx)!;
+        const shuffle = c.shuffleParts ? { shuffle: true } : {};
+        if (x.minutes && x.minutes > 0) slots.push({ content, duration: `${x.minutes} minutes`, ...nr, ...shuffle });
+        else if (!x.count && c.target) slots.push({ content, fill: true, ...nr, ...shuffle });
+        else slots.push({ content, count: Math.max(1, x.count ?? 1), ...nr, ...shuffle });
+      });
+      if (leadOut) slots.push({ content: leadOut, count: 1 });
+      const key = this.unique(`${base}`);
+      this.pods.push({ key, ...(c.target ? { target: c.target } : {}), tolerance: c.tolerance ?? "15 seconds", ...(c.shuffleParts ? { shuffle: true } : {}), slots });
+      if (!showTitle) this.top.set(p.id, { kind: "pod", key });
+      return { kind: "pod", key };
+    }
     const body = this.sourceKey(c.body, `${base}_COMMERCIALS`, ctx)!;
     const leadOut = this.sourceKey(c.leadOut, `${base}_BACK_TO`, ctx);
     if (c.target) {
@@ -177,6 +199,10 @@ export class Compiler {
     // is actually airing.
     const showTitle = (c.show?.kind === "show" ? c.show.value : extractShowTitle(c.show?.query)) || "${show_title}";
     const items: Dict[] = [];
+    // overlays on for this show (its bumpers and breaks too, as each overlay's
+    // "Show over" allows), off again at the end of the pod
+    const overlays = (c.overlays ?? []).filter(Boolean);
+    for (const o of overlays) items.push({ graphics_on: o });
     const epg = c.epgGroup !== false;
     if (epg) items.push({ epg_group: true });
 
@@ -235,6 +261,7 @@ export class Compiler {
     }
 
     if (epg) items.push({ epg_group: false });
+    for (const o of overlays) items.push({ graphics_off: o });
     const key = this.unique(`${base}_SEQ`);
     this.sequence.push({ key, items });
     if (!nextShowTitle) this.top.set(p.id, { kind: "sequence", key });

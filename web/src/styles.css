@@ -252,6 +252,9 @@ table.history td:first-child, table.history th:first-child { white-space: nowrap
 .pod-editor .actions button.danger { margin-left: auto; }
 .src-count { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .src-count input { width: 58px; padding: 4px 6px; }
+.src-count select { width: auto; padding: 4px 6px; }
+.part-moves { display: flex; flex-direction: column; gap: 2px; }
+.part-moves button:disabled { opacity: .3; }
 
 /* --- Collections in Browse sidebar --- */
 .coll-group { margin-bottom: 6px; }

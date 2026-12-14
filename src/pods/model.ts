@@ -41,10 +41,22 @@ export interface ContentSource {
 
 export type PodType = "break" | "filler" | "show";
 
+/** One kind of commercial in a break (a collection, library, query…), played as a
+ *  number of items, about a number of minutes, or (with a break `target`) a share of
+ *  whatever the break has left. */
+export interface BreakPart {
+  source: ContentSource;
+  count?: number;           // play this many
+  minutes?: number;         // or fill about this many minutes
+}
+
 export interface BreakPodConfig {
   leadIn?: ContentSource;   // e.g. "be right back - <show>"
-  body: ContentSource;      // the commercials
+  body: ContentSource;      // the commercials (one source; `parts` replaces it when set)
   bodyCount?: number;       // fixed number of commercials (default 4) when no target
+  /** several kinds of commercials, played one after another (or shuffled) */
+  parts?: BreakPart[];
+  shuffleParts?: boolean;   // play the parts in a new order each break
   target?: string;          // e.g. "2 minutes" -> fill commercials to length instead
   tolerance?: string;       // acceptable over/under when filling (default "15 seconds")
   leadOut?: ContentSource;  // e.g. "back to - <show>"
@@ -80,6 +92,7 @@ export interface ShowPodConfig {
   align?: number;                     // clock-align the block to an N-minute boundary
   trimTail?: boolean;                 // trim tail filler to hit the boundary (default true)
   epgGroup?: boolean;                 // wrap in a guide group (default true)
+  overlays?: string[];                // overlays (library ids) shown during this show, on top of the channel's own
 }
 
 export interface Pod {
