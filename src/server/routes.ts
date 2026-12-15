@@ -1,7 +1,7 @@
 import { appLog, pipeChildToLog } from "./app-log.js";
 import type { FastifyInstance } from "fastify";
 import { readdir, readFile, writeFile, mkdir, stat, unlink, rename, rm } from "node:fs/promises";
-import { join, basename, extname, isAbsolute } from "node:path";
+import { join, basename, extname, isAbsolute, dirname } from "node:path";
 import { loadPlayout } from "../yaml.js";
 import { SchedulingEngine } from "../engine.js";
 import { timeshiftSource } from "../index.js";
@@ -11,7 +11,7 @@ import { podKey } from "../pods/model.js";
 import { MODULES, moduleById, listChannelFiles, channelFile } from "../scheduling/registry.js";
 import { floorLocalMidnight, ceilLocalMidnight, type Tz } from "../time.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import { buildService, type BuildWorkerChannel } from "./build-service.js";
 import { ConfigStore } from "./config.js";
 import { getResolver, dropResolver } from "./resolverCache.js";
@@ -748,6 +748,24 @@ export async function registerRoutes(app: FastifyInstance, store: ConfigStore, s
   app.get("/api/next-config", async () => { await seedNextConfig(store, ROOT); return store.getNextConfig(); });
   app.put("/api/next-config", async (req) => store.setNextConfig(req.body as any));
   app.post("/api/next/apply", async () => generateNext(store, ROOT));
+  // The GPUs ErsatzTV next can use here (`ersatztv-channel describe --probe`, 0.2.5+), for
+  // the Streaming page's GPU pickers: each accel's status, and the device it probed
+  // (a Vulkan device per GPU on 0.2.10+, "<index>: <name>").
+  app.get("/api/next/devices", async () => {
+    const nc = store.getNextConfig();
+    const abs = (p: string) => (isAbsolute(p) || /^[A-Za-z]:/.test(p) ? p : join(ROOT, p));
+    const bin = join(dirname(abs(nc.binaryPath || "bin/ersatztv")), `ersatztv-channel${process.platform === "win32" ? ".exe" : ""}`);
+    const args = ["describe", "--probe", ...(nc.ffmpegPath ? ["--ffmpeg", abs(nc.ffmpegPath)] : [])];
+    const out = await new Promise<{ stdout: string; err?: string }>((resolve) =>
+      execFile(bin, args, { timeout: 60_000, windowsHide: true, maxBuffer: 8 << 20 }, (e, stdout) => resolve({ stdout: String(stdout ?? ""), err: e ? e.message : undefined })));
+    try {
+      const d = JSON.parse(out.stdout);
+      const accels = (d?.runtime_capability?.accels ?? []).map((a: any) => ({ accel: String(a.accel), status: String(a.status), device: a.device ?? null, driver: a.driver ?? null, error: a.error ?? null }));
+      return { version: d?.binary?.version ?? null, accels };
+    } catch {
+      return { error: out.err ? `ErsatzTV next couldn't list the GPUs (${out.err.split("\n")[0]}). It needs ErsatzTV next 0.2.5 or newer, installed under Programs.` : "ErsatzTV next didn't list the GPUs. It needs 0.2.5 or newer." };
+    }
+  });
 
   // --- db verify ---
   app.post("/api/db/verify", async (req) => {

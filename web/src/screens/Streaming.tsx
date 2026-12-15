@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { compareChannelNumbers } from "../channelNumbers.js";
 import { FallbackPicker } from "../FallbackPicker.js";
 import { navigate } from "../nav.js";
-import { api, logoSrc, type NextConfig, type ChannelSummary, type ApplyResult, type NextRunnerStatus, type UpdateStatus, type HdhrStatus, type HdhrTest } from "../api.js";
+import { api, logoSrc, type NextConfig, type ChannelSummary, type ApplyResult, type NextDevices, type NextRunnerStatus, type UpdateStatus, type HdhrStatus, type HdhrTest } from "../api.js";
 
 const PHASE_COLOR: Record<string, string> = { running: "#22c55e", waiting: "#f59e0b", starting: "#f59e0b", crashed: "#ef4444", stopped: "#64748b" };
 const compareChannelNumbersOf = (a: ChannelSummary, b: ChannelSummary) => compareChannelNumbers(a.meta?.number ?? "", b.meta?.number ?? "");
@@ -97,6 +97,61 @@ function ProgramsCard({ onInstalled }: { onInstalled: () => void }) {
   );
 }
 
+// Which GPU the chosen hardware acceleration uses, for the accels that can pick one (Vulkan,
+// AMD, VAAPI). "Find GPUs" asks ErsatzTV next which ones it can open here.
+function GpuPicker({ video, setV }: { video: NextConfig["video"]; setV: (p: Partial<NextConfig["video"]>) => void }) {
+  const [found, setFound] = useState<NextDevices | "busy" | null>(null);
+  const accel = video.accel;
+  if (accel !== "vulkan" && accel !== "amf" && accel !== "vaapi") return null;
+  const find = async () => { setFound("busy"); try { setFound(await api.nextDevices()); } catch (e) { setFound({ error: (e as Error).message }); } };
+  const mine = found && found !== "busy" ? (found.accels ?? []).filter((a) => a.accel === accel) : [];
+  // "<index>: <name>" (Vulkan, AMF) or a render node path (VAAPI)
+  const pick = (dev: string, driver: string | null) => {
+    const idx = dev.match(/^(\d+):/)?.[1];
+    if (accel === "vulkan") setV({ vulkanDevice: idx ?? dev });
+    else if (accel === "amf") setV({ amfDevice: idx ?? "" });
+    else setV({ vaapiDevice: dev, ...(driver ? { vaapiDriver: driver } : {}) });
+  };
+  return (
+    <div className="pod-field" style={{ marginTop: 4 }}>
+      <div className="row">
+        {accel === "vulkan" && <label title="An index (0, 1…) or part of the GPU's name, e.g. WX 3200 (capitals matter). Blank picks the separate graphics card with the most video support.">Vulkan GPU
+          <input value={video.vulkanDevice ?? ""} placeholder="automatic" onChange={(e) => setV({ vulkanDevice: e.target.value })} /></label>}
+        {accel === "amf" && <label title="The AMD adapter's number (Windows). Blank picks the separate AMD graphics card.">AMD adapter
+          <input value={video.amfDevice ?? ""} placeholder="automatic" inputMode="numeric" onChange={(e) => setV({ amfDevice: e.target.value.replace(/[^0-9]/g, "") })} /></label>}
+        {accel === "vaapi" && <>
+          <label title="The GPU's render node. Blank uses /dev/dri/renderD128, the first GPU.">Render node
+            <input value={video.vaapiDevice ?? ""} placeholder="/dev/dri/renderD128" onChange={(e) => setV({ vaapiDevice: e.target.value })} /></label>
+          <label title="Blank lets the system choose. iHD: Intel Broadwell (2014) and newer; i965: older Intel; radeonsi: AMD.">Driver
+            <select value={video.vaapiDriver ?? ""} onChange={(e) => setV({ vaapiDriver: e.target.value })}>
+              <option value="">automatic</option><option value="ihd">Intel (iHD)</option><option value="i965">Intel, older (i965)</option><option value="radeonsi">AMD (radeonsi)</option>
+            </select></label>
+          <label title="Intel GPUs can encode HEVC with a faster low-power engine. Automatic uses it where it can keep the bitrate steady; Never always uses the regular one (slightly better on grainy film).">HEVC low-power encoding
+            <select value={video.vaapiLowPower ?? ""} onChange={(e) => setV({ vaapiLowPower: e.target.value })}>
+              <option value="">default (automatic)</option><option value="auto">automatic</option><option value="never">never</option>
+            </select></label>
+        </>}
+        <button style={{ alignSelf: "end" }} onClick={find} disabled={found === "busy"}>{found === "busy" ? "Looking…" : "Find GPUs"}</button>
+      </div>
+      {found && found !== "busy" && (found.error
+        ? <p className="err" style={{ fontSize: 12 }}>{found.error}</p>
+        : mine.length === 0
+          ? <p className="muted" style={{ fontSize: 12 }}>ErsatzTV next {found.version ?? ""} didn't report any {accel} GPU on this machine.</p>
+          : <ul className="muted" style={{ fontSize: 12, margin: "4px 0 0 18px", padding: 0 }}>
+              {mine.map((a, i) => (
+                <li key={i}>
+                  {a.device ? <b>{a.device}</b> : <b>default GPU</b>}{a.driver ? ` (${a.driver})` : ""}: {a.status === "available" ? "works" : a.status.replace(/_/g, " ")}
+                  {a.error ? ` — ${a.error}` : ""}
+                  {a.device && a.status === "available" && <> <button className="ghost" style={{ padding: "0 6px", fontSize: 12 }} onClick={() => pick(a.device!, a.driver)}>use this</button></>}
+                </li>))}
+              {accel === "vulkan" && mine.every((a) => !a.device) && <li>Listing each Vulkan GPU needs ErsatzTV next 0.2.10 or newer.</li>}
+            </ul>)}
+    </div>
+  );
+}
+
+const optNum = (s: string): number | null => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s));
+
 export function Streaming() {
   const [lineupSort, setLineupSort] = useState<{ key: LineupSort; dir: "asc" | "desc" }>({ key: "number", dir: "asc" });
   const [tab, setTab] = useState<"server" | "av" | "upnext" | "guide" | "plex" | "lineup">("server");
@@ -151,6 +206,8 @@ export function Streaming() {
   const setA = (patch: Partial<NextConfig["audio"]>) => setCfg({ ...cfg, audio: { ...cfg.audio, ...patch } });
   const setU = (patch: Partial<NextConfig["upNext"]>) => setCfg({ ...cfg, upNext: { ...cfg.upNext, ...patch } });
   const setG = (patch: Partial<NextConfig["guide"]>) => setCfg({ ...cfg, guide: { ...cfg.guide, ...patch } });
+  const setS = (patch: Partial<NextConfig["session"]>) => setCfg({ ...cfg, session: { ...cfg.session, ...patch } });
+  const setC = (patch: Partial<NextConfig["cache"]>) => setCfg({ ...cfg, cache: { ...cfg.cache, ...patch } });
   const num = (e: React.ChangeEvent<HTMLInputElement>) => Number(e.target.value);
 
   const save = async () => { const c = await api.setNextConfig(cfg); setCfg(c); flash("Saved ✓"); api.hdhr().then(setHdhr).catch(() => {}); };
@@ -261,6 +318,41 @@ export function Streaming() {
         </div>
       </div>
 
+      <h2>Starting and stopping channels</h2>
+      <div className="form" style={{ marginTop: 0 }}>
+        <div className="row">
+          <label>Stop a channel nobody's watching after (seconds)
+            <input type="number" min={0} value={cfg.session.idleTimeoutSec ?? ""} placeholder="90 (default)" onChange={(e) => setS({ idleTimeoutSec: optNum(e.target.value) })} /></label>
+          <label>Segments before a channel starts
+            <input type="number" min={1} max={10} value={cfg.session.readySegments ?? ""} placeholder="3 (default)" onChange={(e) => setS({ readySegments: optNum(e.target.value) })} /></label>
+        </div>
+        <ul className="muted" style={{ fontSize: 12, margin: "0 0 0 18px", padding: 0, lineHeight: 1.6 }}>
+          <li><b>Stop a channel nobody's watching:</b> a channel keeps converting video while someone is tuned in, and stops this long after the last viewer leaves. <b>0</b> keeps every channel running all the time (instant tune-ins, but each one keeps using the processor or GPU). Blank uses 90 seconds.</li>
+          <li><b>Segments before a channel starts:</b> how many 4-second pieces a channel makes before TV apps are told it's ready. Fewer starts faster; more gives a slow network a bigger cushion. Each one above 4 adds about 4 seconds to tuning in. Blank uses 3.</li>
+        </ul>
+      </div>
+
+      <h2>Cache</h2>
+      <div className="form" style={{ marginTop: 0 }}>
+        <div className="row">
+          <label style={{ flex: 2 }}>Cache folder
+            <input value={cfg.cache.folder ?? ""} placeholder="the system temp folder (default)" onChange={(e) => setC({ folder: e.target.value })} /></label>
+          <label>Keep unused cached files (days)
+            <input type="number" min={1} value={cfg.cache.maxUnusedDays ?? ""} placeholder="30 (default)" onChange={(e) => setC({ maxUnusedDays: optNum(e.target.value) })} /></label>
+        </div>
+        <p className="muted" style={{ fontSize: 12, marginTop: 2 }}>ErsatzTV next keeps logos and overlays it has already resized, and compiled GPU tone-mapping shaders, so channels start faster. A folder that survives restarts (e.g. <code>runtime/cache</code>, or one on a fast drive) keeps that work; relative paths start in the scheduler's folder.</p>
+      </div>
+
+      <h2>When something goes wrong</h2>
+      <div className="form" style={{ marginTop: 0 }}>
+        <label className="switch"><input type="checkbox" checked={!!cfg.showFallbackError} onChange={(e) => set({ showFallbackError: e.target.checked })} /> Print the reason on the fallback picture</label>
+        <label className="switch"><input type="checkbox" checked={!!cfg.saveReports} onChange={(e) => set({ saveReports: e.target.checked })} /> Save a troubleshooting report for each video that fails to play</label>
+        <p className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+          When a video can't play, the channel shows its fallback picture until the next one. <b>Print the reason</b> writes why on that picture (handy while setting up; viewers see it too).
+          <b> Save a report</b> writes ffmpeg's output, the channel's settings and the video's details into a folder per failure under <code>{cfg.runtimeDir || "runtime"}/reports</code>, to look at or share when asking for help.
+        </p>
+      </div>
+
       </>}
 
       {tab === "av" && <>
@@ -307,6 +399,28 @@ export function Streaming() {
             </select>
           </label>
         </div>
+        <GpuPicker video={cfg.video} setV={setV} />
+        <div className="row">
+          <label title="Interlaced videos (DVDs, old TV recordings) show comb-like lines on movement until they're deinterlaced. Videos that aren't interlaced are left alone.">Interlaced videos
+            <select value={cfg.video.deinterlace ? "on" : ""} onChange={(e) => setV({ deinterlace: e.target.value === "on" })}>
+              <option value="">Leave as they are</option><option value="on">Deinterlace</option>
+            </select>
+          </label>
+          <label title="Every channel sent at one frame rate, with frames dropped or repeated to match. Channels that pass videos through untouched keep each video's own rate.">Frame rate
+            <select value={cfg.video.frameRate ?? ""} onChange={(e) => setV({ frameRate: e.target.value })}>
+              <option value="">Each video's own</option>
+              <option value="24000/1001">23.976 (film)</option><option value="25">25 (PAL)</option><option value="30000/1001">29.97 (NTSC)</option>
+              <option value="30">30</option><option value="50">50</option><option value="60000/1001">59.94</option><option value="60">60</option>
+              {cfg.video.frameRate && !["24000/1001", "25", "30000/1001", "30", "50", "60000/1001", "60"].includes(cfg.video.frameRate) && <option value={cfg.video.frameRate}>{cfg.video.frameRate}</option>}
+            </select>
+          </label>
+          <label title="How pictures are resized when it's done on the processor (software encoding, logos and overlays, some GPUs). Lanczos is the sharpest, Bilinear the fastest.">Resize quality
+            <select value={cfg.video.scaleFlags ?? ""} onChange={(e) => setV({ scaleFlags: e.target.value })}>
+              <option value="">Bicubic (default)</option><option value="lanczos">Lanczos (sharpest)</option><option value="spline">Spline</option>
+              <option value="bilinear">Bilinear (faster)</option><option value="fast_bilinear">Fast bilinear (fastest)</option>
+            </select>
+          </label>
+        </div>
         <div className="row">
           <label>Audio codec
             <select value={cfg.audio.codec} onChange={(e) => setA({ codec: e.target.value })}>
@@ -328,6 +442,10 @@ export function Streaming() {
           <li><b>Hardware acceleration:</b> lets the graphics card do the converting, which saves a lot of processor time. Check what works on this machine under Troubleshooting → System.</li>
           <li><b>HDR→SDR tonemap:</b> how HDR (4K, Dolby Vision) videos are turned into normal colours for ordinary TVs. Linear is safe; Hable and Mobius keep more detail in bright areas.</li>
           <li><b>Other shapes:</b> what happens when a video isn't the shape set above, e.g. a 4:3 cartoon on a widescreen channel. Each channel can pick its own on the Channels page.</li>
+          <li><b>GPU</b> (Vulkan, AMD and VAAPI): which graphics card does the work when there's more than one. <b>Find GPUs</b> lists the ones ErsatzTV next can use.</li>
+          <li><b>Interlaced videos:</b> DVD rips and TV recordings are often interlaced and show comb-like lines when things move. <b>Deinterlace</b> smooths them; other videos aren't touched.</li>
+          <li><b>Frame rate:</b> leave on “Each video's own” unless a TV or app struggles when the rate changes between shows.</li>
+          <li><b>Resize quality:</b> only matters when the processor resizes the picture; Lanczos is sharper, Bilinear is lighter on a slow processor.</li>
           <li><b>Normalize loudness:</b> evens out the volume between shows and commercials.</li>
         </ul>
       </div>
@@ -518,6 +636,7 @@ export function Streaming() {
         <span className="muted" style={{ fontSize: 12 }}><b>Apply</b> saves and hands the settings to ErsatzTV next (restart it to load them); <b>Save settings</b> only stores them here.</span>
         {msg && <span className="ok">{msg}</span>}
       </div>
+      {result?.unsupported?.length ? <div className="verify bad" style={{ margin: "6px 0" }}><div className="status">⚠ Some settings were left out</div><div className="muted">The installed ErsatzTV next can't read these yet, so the channels were written without them: {result.unsupported.join("; ")}. Use “Update” under Programs to install the latest release, then Apply again.</div></div> : null}
       {result && <p className="muted">Wrote <code>{result.lineup}</code>{result.skipped.length ? ` · removed ${result.skipped.length} stale config(s)` : ""}. If “Keep ErsatzTV next running” is on, use the <b>Restart</b> button above to load the new lineup.</p>}
     </section>
   );

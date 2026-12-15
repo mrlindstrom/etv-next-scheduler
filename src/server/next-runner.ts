@@ -18,6 +18,7 @@ import { join, isAbsolute } from "node:path";
 import type { ConfigStore } from "./config.js";
 import { generateNext, playoutBaseDir } from "./nextgen.js";
 import { fallbackInUse } from "./fallback-image.js";
+import { supportedConfigMinor, unsupportedSettings } from "./nextgen.js";
 
 const abs = (root: string, p: string) => (isAbsolute(p) || /^[A-Za-z]:/.test(p) ? p : join(root, p));
 
@@ -112,6 +113,9 @@ export class NextRunner {
     if (maj === 0 && min === 2 && pat < 4 && fallbackInUse(this.store.channelMetas(), this.store.getNextConfig())) {
       return `Fallback images need ErsatzTV next 0.2.4 or newer, and this build (${version}) won't play channels that use one. Use "Update" under Programs below, or set the fallback back to Black.`;
     }
+    // newer streaming settings are left out of the configs when this build can't read them
+    const left = unsupportedSettings(this.store.getNextConfig(), supportedConfigMinor(this.store.getNextConfig(), this.root));
+    if (left.length) return `This ErsatzTV next build (${version}) can't use some of the streaming settings below, so they're left out: ${left.join("; ")}. Use "Update" under Programs below to install the latest release.`;
     return null;
   }
 

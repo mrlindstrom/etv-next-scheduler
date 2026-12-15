@@ -79,7 +79,14 @@ export interface NextConfig {
   fallbackImage: string;
   // scalingMode: how a picture of another shape fills width x height (next's scaling_mode):
   // "scale_and_pad" (black bars) | "crop" (fill, cutting off the overflow) | "stretch"
-  video: { width: number; height: number; codec: string; bitDepth: number; bitrateKbps: number; bufferKbps: number; accel: string; tonemapAlgorithm: string; scalingMode: string };
+  video: { width: number; height: number; codec: string; bitDepth: number; bitrateKbps: number; bufferKbps: number; accel: string; tonemapAlgorithm: string; scalingMode: string;
+    // deinterlace interlaced sources (DVD / broadcast recordings); progressive ones are untouched
+    deinterlace: boolean;
+    frameRate: string;     // output frame rate, "" = keep each source's ("30000/1001", "25"…)
+    scaleFlags: string;    // software scaler quality, "" = next's default (bicubic)
+    // which GPU, for the accels that can pick one ("" = next picks): a Vulkan index or
+    // name part, an AMF adapter index, a VAAPI render node + driver + HEVC low-power mode
+    vulkanDevice: string; amfDevice: string; vaapiDevice: string; vaapiDriver: string; vaapiLowPower: string };
   audio: { codec: string; bitrateKbps: number; bufferKbps: number; channels: number; sampleRateHz: number; normalizeLoudness: boolean };
   // Live "coming up next" graphics-canvas card inserted at the end of each break.
   // Served by this server's /graphics/upnext endpoint (must be running during
@@ -97,16 +104,28 @@ export interface NextConfig {
   // HDHomeRun tuner emulation for Plex Live TV & DVR (src/server/hdhr.ts), on its
   // own port. `deviceId` is made once; Plex remembers the tuner by it.
   hdhr: { enabled: boolean; port: number; tuners: number; name: string; deviceId: string };
+  // How long a channel keeps going with nobody watching (null = next's 90 s; 0 = never
+  // stops) and how many segments it holds before it's ready (null = next's 3).
+  session: { idleTimeoutSec: number | null; readySegments: number | null };
+  // Where next keeps rendered still images and compiled shaders ("" = the system temp
+  // folder), and how many days an unused one is kept (null = next's 30).
+  cache: { folder: string; maxUnusedDays: number | null };
+  showFallbackError: boolean; // print why on the fallback picture
+  saveReports: boolean;       // write a troubleshooting report for each failed item (<runtime>/reports)
 }
 
 export function defaultNextConfig(): NextConfig {
   return {
     runtimeDir: "runtime", outputFolder: "./output", binaryPath: process.platform === "win32" ? "bin/ersatztv.exe" : "bin/ersatztv", bindAddress: "0.0.0.0", port: 8409, publicUrl: "", ffmpegPath: "", ffprobePath: "", fallbackImage: "black",
-    video: { width: 1920, height: 1080, codec: "h264", bitDepth: 8, bitrateKbps: 2000, bufferKbps: 4000, accel: "", tonemapAlgorithm: "linear", scalingMode: "scale_and_pad" },
+    video: { width: 1920, height: 1080, codec: "h264", bitDepth: 8, bitrateKbps: 2000, bufferKbps: 4000, accel: "", tonemapAlgorithm: "linear", scalingMode: "scale_and_pad",
+      deinterlace: false, frameRate: "", scaleFlags: "", vulkanDevice: "", amfDevice: "", vaapiDevice: "", vaapiDriver: "", vaapiLowPower: "" },
     audio: { codec: "aac", bitrateKbps: 192, bufferKbps: 384, channels: 2, sampleRateHz: 48000, normalizeLoudness: true },
     upNext: { enabled: false, count: 3, durationMs: 12000, fontFile: "C:/Windows/Fonts/arialbd.ttf" },
     guide: { enabled: false, number: "100", name: "Guide", group: "", tvgId: "guide", musicFolder: "", columns: 3, scrollSpeed: 60, refreshMin: 30, theme: "classic", promoRotateSec: 30, promoFolder: "", logo: "" },
     hdhr: { enabled: false, port: 5004, tuners: 4, name: "tv-next-scheduler", deviceId: "" },
+    session: { idleTimeoutSec: null, readySegments: null },
+    cache: { folder: "", maxUnusedDays: null },
+    showFallbackError: false, saveReports: false,
   };
 }
 
@@ -328,7 +347,9 @@ export class ConfigStore {
       audio: { ...defaultNextConfig().audio, ...(stored.audio ?? {}) },
       upNext: { ...defaultNextConfig().upNext, ...(stored.upNext ?? {}) },
       guide: { ...defaultNextConfig().guide, ...(stored.guide ?? {}) },
-      hdhr: { ...defaultNextConfig().hdhr, ...(stored.hdhr ?? {}) } };
+      hdhr: { ...defaultNextConfig().hdhr, ...(stored.hdhr ?? {}) },
+      session: { ...defaultNextConfig().session, ...(stored.session ?? {}) },
+      cache: { ...defaultNextConfig().cache, ...(stored.cache ?? {}) } };
     // ErsatzTV next names NVIDIA accel "cuda"; heal an earlier "nvenc" value.
     if (merged.video.accel === "nvenc") merged.video.accel = "cuda";
     return merged;
@@ -339,7 +360,9 @@ export class ConfigStore {
       audio: { ...this.getNextConfig().audio, ...(patch.audio ?? {}) },
       upNext: { ...this.getNextConfig().upNext, ...((patch as any).upNext ?? {}) },
       guide: { ...this.getNextConfig().guide, ...((patch as any).guide ?? {}) },
-      hdhr: { ...this.getNextConfig().hdhr, ...((patch as any).hdhr ?? {}) } };
+      hdhr: { ...this.getNextConfig().hdhr, ...((patch as any).hdhr ?? {}) },
+      session: { ...this.getNextConfig().session, ...((patch as any).session ?? {}) },
+      cache: { ...this.getNextConfig().cache, ...((patch as any).cache ?? {}) } };
     // the device id is made by the server; a settings page saved before it existed mustn't blank it
     if (!merged.hdhr.deviceId) merged.hdhr.deviceId = this.getNextConfig().hdhr.deviceId;
     this.db.prepare(`INSERT INTO settings(key,value) VALUES('nextConfig',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(JSON.stringify(merged));

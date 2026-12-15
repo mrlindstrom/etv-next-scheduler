@@ -3,9 +3,10 @@
 // Writes {runtime}/lineup.json and {runtime}/channels/<name>.config.json.
 // -----------------------------------------------------------------------------
 import { mkdir, writeFile, readdir, readFile, unlink } from "node:fs/promises";
-import { join, isAbsolute } from "node:path";
+import { join, isAbsolute, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import type { ConfigStore, NextConfig, ChannelMeta } from "./config.js";
 import { scalingFor } from "./config.js";
 import type { UpNextOptions } from "../engine.js";
@@ -101,15 +102,86 @@ export function passesThrough(meta: ChannelMeta, moduleId: string | undefined): 
  *  so older next builds keep accepting every other channel. */
 export const CHANNEL_CONFIG_VERSION_FALLBACK_IMAGE = "https://ersatztv.org/channel/version/0.1.3";
 
+/** Streaming settings that need a channel config newer than 0.1.0 (`minor` = its 0.1.x),
+ *  and the ErsatzTV next release that reads it. Each is written only when it's set, and
+ *  the config declares the lowest version its settings need, so older builds keep
+ *  accepting configs that don't use them. */
+const NEWER_SETTINGS: { minor: number; next: string; label: string; on: (c: NextConfig) => boolean }[] = [
+  { minor: 2, next: "0.2.1", label: "Scaling quality", on: (c) => !!c.video.scaleFlags },
+  { minor: 3, next: "0.2.4", label: "VAAPI low-power encoding", on: (c) => c.video.accel === "vaapi" && !!c.video.vaapiLowPower },
+  { minor: 4, next: "0.2.6", label: "Stop a channel nobody's watching / Segments before a channel starts", on: (c) => c.session.idleTimeoutSec != null || c.session.readySegments != null },
+  { minor: 5, next: "0.2.6", label: "Cache folder / Keep unused cached files", on: (c) => !!c.cache.folder.trim() || c.cache.maxUnusedDays != null },
+  { minor: 6, next: "0.2.10", label: "Vulkan GPU", on: (c) => c.video.accel === "vulkan" && !!c.video.vulkanDevice.trim() },
+];
+
+/** The settings in use that the installed ErsatzTV next can't read (they're left out of
+ *  the channel configs), e.g. "Vulkan GPU (needs ErsatzTV next 0.2.10 or newer)". */
+export function unsupportedSettings(cfg: NextConfig, maxMinor: number | null): string[] {
+  if (maxMinor == null) return [];
+  return NEWER_SETTINGS.filter((x) => x.minor > maxMinor && x.on(cfg)).map((x) => `${x.label} (needs ErsatzTV next ${x.next} or newer)`);
+}
+
+const EXE = process.platform === "win32" ? ".exe" : "";
+let describeCache: { key: string; minor: number | null } = { key: "", minor: null };
+/** The newest channel config 0.1.x the installed ErsatzTV next reads, from
+ *  `ersatztv-channel describe` (0.2.5+): null when next isn't installed here (nothing is
+ *  left out), 1 for a build too old to describe itself. Cached until the program changes. */
+export function supportedConfigMinor(cfg: NextConfig, root: string): number | null {
+  const bin = join(dirname(absPath(root, cfg.binaryPath || "bin/ersatztv")), `ersatztv-channel${EXE}`);
+  let key: string;
+  try { const st = statSync(bin); key = `${bin}|${st.mtimeMs}|${st.size}`; } catch { return null; }
+  if (key !== describeCache.key) {
+    let minor: number | null = 1;
+    try {
+      const r = spawnSync(bin, ["describe"], { timeout: 10_000, encoding: "utf8", windowsHide: true });
+      const c = JSON.parse(String(r.stdout ?? ""))?.contract?.channel_config_schema;
+      if (c && Number(c.breaking) === 1 && Number.isFinite(Number(c.compatible))) minor = Number(c.compatible);
+    } catch { /* too old for describe */ }
+    describeCache = { key, minor };
+  }
+  return describeCache.minor;
+}
+
+const FRAME_RATE = /^\d+(\/\d+)?$/; // next takes N or N/D
+
 /** `scaling`: how a picture of another shape fits the output (next's scaling_mode); only
- *  written when it isn't next's default, black bars. */
-export function channelConfigJson(name: string, cfg: NextConfig, copy = false, backgroundImage?: string, scaling = "scale_and_pad") {
+ *  written when it isn't next's default, black bars. `opts.root` resolves the cache and
+ *  reports folders; `opts.maxMinor` (supportedConfigMinor) leaves out settings the
+ *  installed next can't read. */
+export function channelConfigJson(name: string, cfg: NextConfig, copy = false, backgroundImage?: string, scaling = "scale_and_pad",
+  opts: { root?: string; maxMinor?: number | null } = {}) {
   const mode = copy ? { mode: "copy" } : {};
+  const v = cfg.video;
+  // a setting needing config 0.1.<m> is written when the installed next reads it
+  let minor = backgroundImage ? 3 : 0;
+  const can = (m: number) => { if (opts.maxMinor != null && m > opts.maxMinor) return false; minor = Math.max(minor, m); return true; };
+  const vaapi = v.accel === "vaapi", sess = cfg.session ?? { idleTimeoutSec: null, readySegments: null }, cache = cfg.cache ?? { folder: "", maxUnusedDays: null };
+  const device = {
+    ...(v.accel === "amf" && /^\d+$/.test((v.amfDevice ?? "").trim()) ? { amf_device: Number(v.amfDevice.trim()) } : {}),
+    ...(vaapi && v.vaapiDevice?.trim() ? { vaapi_device: v.vaapiDevice.trim() } : {}),
+    ...(vaapi && ["ihd", "i965", "radeonsi"].includes(v.vaapiDriver) ? { vaapi_driver: v.vaapiDriver } : {}),
+    ...(vaapi && ["auto", "never"].includes(v.vaapiLowPower) && can(3) ? { vaapi_low_power: v.vaapiLowPower } : {}),
+    ...(v.accel === "vulkan" && v.vulkanDevice?.trim() && can(6) ? { vulkan_device: v.vulkanDevice.trim() } : {}),
+  };
+  const session = {
+    ...(sess.idleTimeoutSec != null && sess.idleTimeoutSec >= 0 ? { idle_timeout_seconds: Math.round(sess.idleTimeoutSec) } : {}),
+    ...(sess.readySegments != null ? { ready_segment_count: Math.min(10, Math.max(1, Math.round(sess.readySegments))) } : {}),
+  };
+  const cacheOut = {
+    ...(cache.folder?.trim() ? { folder: opts.root ? absPath(opts.root, cache.folder.trim()) : cache.folder.trim() } : {}),
+    ...(cache.maxUnusedDays != null && cache.maxUnusedDays >= 1 ? { max_unused_days: Math.round(cache.maxUnusedDays) } : {}),
+  };
+  const useSession = Object.keys(session).length > 0 && can(4), useCache = Object.keys(cacheOut).length > 0 && can(5);
+  const scale = v.scaleFlags && can(2) ? { scale: { flags: v.scaleFlags } } : {};
+  const reports = cfg.saveReports && opts.root ? { reports_folder: join(absPath(opts.root, cfg.runtimeDir), "reports") } : {};
+  const fallback = { ...(backgroundImage ? { background_image: backgroundImage } : {}), ...(cfg.showFallbackError ? { show_error: true } : {}) };
   return {
-    version: backgroundImage ? CHANNEL_CONFIG_VERSION_FALLBACK_IMAGE : CHANNEL_CONFIG_VERSION,
-    ...(backgroundImage ? { fallback: { background_image: backgroundImage } } : {}),
+    version: minor === 0 ? CHANNEL_CONFIG_VERSION : `https://ersatztv.org/channel/version/0.1.${minor}`,
+    ...(Object.keys(fallback).length ? { fallback } : {}),
+    ...(useSession ? { session } : {}),
+    ...(useCache ? { cache: cacheOut } : {}),
     playout: { folder: `../playouts/${name}` },
-    ffmpeg: { ffmpeg_path: cfg.ffmpegPath, ffprobe_path: cfg.ffprobePath, disabled_filters: [] },
+    ffmpeg: { ffmpeg_path: cfg.ffmpegPath, ffprobe_path: cfg.ffprobePath, disabled_filters: [], ...reports },
     normalization: {
       audio: {
         ...mode,
@@ -124,7 +196,11 @@ export function channelConfigJson(name: string, cfg: NextConfig, copy = false, b
         format: cfg.video.codec, bit_depth: cfg.video.bitDepth, width: cfg.video.width, height: cfg.video.height,
         ...(scaling !== "scale_and_pad" ? { scaling_mode: scaling } : {}),
         bitrate_kbps: cfg.video.bitrateKbps, buffer_kbps: cfg.video.bufferKbps, accel: cfg.video.accel ?? "",
-        filters: tonemapFilters(cfg.video.tonemapAlgorithm),
+        ...device,
+        ...(v.deinterlace ? { deinterlace: true } : {}),
+        // in copy mode a frame rate would only copy items already at it, so it's left out there
+        ...(!copy && FRAME_RATE.test((v.frameRate ?? "").trim()) ? { frame_rate: v.frameRate.trim() } : {}),
+        filters: { ...tonemapFilters(cfg.video.tonemapAlgorithm), ...scale },
       },
       // subtitles are always burned in: TV apps won't show forced-only tracks on
       // their own, and the channel's on/off/forced setting picks the track
@@ -151,7 +227,9 @@ export async function seedNextConfig(store: ConfigStore, root: string): Promise<
   } catch { /* nothing to seed from */ }
 }
 
-export interface ApplyResult { lineup: string; channels: { name: string; config: string }[]; skipped: string[]; }
+export interface ApplyResult { lineup: string; channels: { name: string; config: string }[]; skipped: string[];
+  /** settings left out because the installed ErsatzTV next can't read them */
+  unsupported: string[]; }
 
 /** Write lineup.json + per-channel config.json for all enabled channels. */
 export async function generateNext(store: ConfigStore, root: string): Promise<ApplyResult> {
@@ -217,12 +295,13 @@ export async function generateNext(store: ConfigStore, root: string): Promise<Ap
   // fallback images: standby cards are drawn into <runtime>/fallback, custom images used as they are
   const logosDir = join(runtimeDir, "logos"), fallbackDir = join(runtimeDir, "fallback");
   const cards = new Set<string>();
+  const maxMinor = supportedConfigMinor(cfg, root);
   for (const m of metas) {
     const p = join(channelsDir, `${m.name}.config.json`);
     let image: string | undefined;
     try { image = await fallbackImageFor(m, cfg, root, logosDir, fallbackDir); } catch { /* black */ }
     if (image) cards.add(image);
-    await writeFile(p, JSON.stringify(channelConfigJson(m.name, cfg, passesThrough(m, moduleOf.get(m.name)), image, scalingFor(cfg, m)), null, 2), "utf8");
+    await writeFile(p, JSON.stringify(channelConfigJson(m.name, cfg, passesThrough(m, moduleOf.get(m.name)), image, scalingFor(cfg, m), { root, maxMinor }), null, 2), "utf8");
     written.push({ name: m.name, config: p });
   }
   pruneFallbackDir(fallbackDir, cards);
@@ -230,7 +309,7 @@ export async function generateNext(store: ConfigStore, root: string): Promise<Ap
   // so the channel is playable right after Apply (Build/scheduler keep it fresh).
   if (cfg.guide.enabled) {
     const p = join(channelsDir, "guide.config.json");
-    await writeFile(p, JSON.stringify(channelConfigJson("guide", cfg), null, 2), "utf8");
+    await writeFile(p, JSON.stringify(channelConfigJson("guide", cfg, false, undefined, undefined, { root, maxMinor }), null, 2), "utf8");
     keep.add("guide.config.json");
     written.push({ name: cfg.guide.name, config: p });
     const app = store.get();
@@ -247,7 +326,7 @@ export async function generateNext(store: ConfigStore, root: string): Promise<Ap
     }
   } catch {}
 
-  return { lineup: lineupPath, channels: written, skipped };
+  return { lineup: lineupPath, channels: written, skipped, unsupported: unsupportedSettings(cfg, maxMinor) };
 }
 
 /** Write the guide channel's playout: repeating `script`-source items (each a

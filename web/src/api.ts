@@ -88,19 +88,24 @@ export interface NextConfig {
   runtimeDir: string; outputFolder: string; bindAddress: string; port: number; publicUrl: string; ffmpegPath: string; ffprobePath: string;
   /** shown when a channel has nothing to play: "black" | "standby" | an image path (channels can override) */
   fallbackImage: string;
-  video: { width: number; height: number; codec: string; bitDepth: number; bitrateKbps: number; bufferKbps: number; accel: string; tonemapAlgorithm: string; scalingMode?: string };
+  video: { width: number; height: number; codec: string; bitDepth: number; bitrateKbps: number; bufferKbps: number; accel: string; tonemapAlgorithm: string; scalingMode?: string;
+    deinterlace: boolean; frameRate: string; scaleFlags: string; vulkanDevice: string; amfDevice: string; vaapiDevice: string; vaapiDriver: string; vaapiLowPower: string };
   audio: { codec: string; bitrateKbps: number; bufferKbps: number; channels: number; sampleRateHz: number; normalizeLoudness: boolean };
   upNext: { enabled: boolean; count: number; durationMs: number; fontFile: string };
   guide: { enabled: boolean; number: string; name: string; group: string; tvgId: string; musicFolder: string; columns: number; scrollSpeed: number; refreshMin: number; theme: string; promoRotateSec: number; promoFolder: string; logo: string };
   hdhr: { enabled: boolean; port: number; tuners: number; name: string; deviceId: string };
+  session: { idleTimeoutSec: number | null; readySegments: number | null };
+  cache: { folder: string; maxUnusedDays: number | null };
+  showFallbackError: boolean; saveReports: boolean;
 }
+export interface NextDevices { version?: string | null; accels?: { accel: string; status: string; device: string | null; driver: string | null; error: string | null }[]; error?: string }
 export interface HdhrStatus {
   enabled: boolean; listening: boolean; port: number; error: string; address: string; guideUrl: string;
   tuners: number; deviceId: string; name: string;
   inUse: { channel: string; name: string; client: string; sinceSec: number; mb: number }[];
 }
 export interface HdhrTest { ok: boolean; firstByteSec: number | null; seconds: number; mb: number; video: string; audio: string; problem: string; advice: string }
-export interface ApplyResult { lineup: string; channels: { name: string; config: string }[]; skipped: string[]; }
+export interface ApplyResult { lineup: string; channels: { name: string; config: string }[]; skipped: string[]; unsupported?: string[]; }
 export interface ImportJob { running: boolean; done: boolean; error: string | null; index: number; total: number; table: string; result: { tables: number; rows: number } | null; startedAt: number; }
 export interface LibraryStatus { imported: boolean; libraryDbPath: string; source: string; job: ImportJob; stats?: { mediaItems: number; episodes: number; shows: number; chapters: number } | null; }
 export interface SourceInfo { id: number; type: string; name: string; libraries: number; items: number; }
@@ -230,6 +235,7 @@ export const api = {
   getNextConfig: (): Promise<NextConfig> => fetch("/api/next-config").then(j),
   setNextConfig: (patch: Partial<NextConfig>): Promise<NextConfig> => fetch("/api/next-config", opts("PUT", patch)).then(j),
   applyNext: (): Promise<ApplyResult> => fetch("/api/next/apply", opts("POST")).then(j),
+  nextDevices: (): Promise<NextDevices> => fetch("/api/next/devices").then(j),
   nextRunner: (): Promise<NextRunnerStatus> => fetch("/api/next/runner").then(j),
   /** Channel numbers someone is streaming right now (from next's heartbeat files). */
   watching: (): Promise<{ channels: { number: string; lastSeenSec: number }[] }> => fetch("/api/next/watching").then(j),

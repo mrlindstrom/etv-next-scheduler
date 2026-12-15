@@ -183,7 +183,8 @@ export class Updater {
   }
 
   status(): UpdateStatus {
-    const req = this.releases.next?.notes.match(/ErsatzTV-ffmpeg\s+`?(\d+\.\d+(?:\.\d+)?-\d+)`?/i);
+    // "ErsatzTV-ffmpeg `8.1.2-7`" or, since 0.2.6, "ErsatzTV-ffmpeg: [`9.1-2`](…)"
+    const req = this.releases.next?.notes.match(/ErsatzTV-ffmpeg[:\s\[`]*(\d+\.\d+(?:\.\d+)?-\d+)/i);
     return {
       binDir: this.binDir(), checkedAt: this.checkedAt, checkError: this.checkError,
       components: [this.component("next"), this.component("ffmpeg")],
