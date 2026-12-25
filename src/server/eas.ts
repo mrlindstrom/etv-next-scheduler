@@ -17,7 +17,7 @@ import { formatClock } from "../upnext-ass.js";
 import { rasterize, loadRasterizer } from "../overlays.js";
 import { appLog } from "./app-log.js";
 import {
-  EAS_DEFAULTS, SEVERITIES, severityRank, passesSeverity, alertCardSvg, bannerHeight, cycleOn, cycleTimes, cardPages, showPlan, streamVersion, testCard,
+  EAS_DEFAULTS, SEVERITIES, severityRank, passesSeverity, alertCardSvg, bannerHeight, cardPages, stretchAt, streamVersion, testCard,
   type AlertCard, type EasConfig, type EasState,
 } from "./eas-alerts.js";
 
@@ -36,6 +36,8 @@ interface NwsAlert {
   id: string; areaDesc?: string; status?: string; messageType?: string; severity?: string; event?: string;
   headline?: string; description?: string; instruction?: string; sent?: string; expires?: string; ends?: string | null;
   parameters?: { NWSheadline?: string[] };
+  /** the earlier messages this one updates */
+  references?: { identifier?: string }[];
 }
 
 export class EasService {
@@ -89,6 +91,9 @@ export class EasService {
     next.pageSec = Math.min(30, Math.max(4, Number(next.pageSec) || EAS_DEFAULTS.pageSec));
     next.showSec = Math.min(600, Math.max(10, Number(next.showSec) || 60));
     next.hideSec = Math.min(3600, Math.max(0, Number.isFinite(Number(next.hideSec)) ? Number(next.hideSec) : 300));
+    const orDefault = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
+    next.agedAfterSec = Math.min(86_400, Math.max(0, orDefault(next.agedAfterSec, EAS_DEFAULTS.agedAfterSec)));
+    next.agedHideSec = Math.min(21_600, Math.max(next.hideSec, orDefault(next.agedHideSec, EAS_DEFAULTS.agedHideSec)));
     next.position = next.position === "top" ? "top" : "bottom";
     next.streamPort = Math.max(0, Math.min(65535, Number(next.streamPort) || 0));
     next.contact = String(next.contact ?? "").trim().slice(0, 200);
@@ -167,8 +172,8 @@ export class EasService {
         .filter((a) => passesSeverity(a.event ?? "", a.severity ?? "", cfg.minSeverity))
         .filter((a) => { const end = Date.parse(a.ends ?? a.expires ?? ""); return !Number.isFinite(end) || end > now; })
         .sort((a, b) => severityRank(a.severity ?? "") - severityRank(b.severity ?? "") || Date.parse(b.sent ?? "") - Date.parse(a.sent ?? ""));
-      const before = new Set(this.alerts.map((a) => a.id));
-      this.alerts = shown.map((a) => toCard(a, tz));
+      const prev = this.alerts, before = new Set(prev.map((a) => a.id));
+      this.alerts = shown.map((a) => ({ ...toCard(a, tz), since: issuedAt(a, prev, now) }));
       // a new alert goes on screen straight away: the on/off cycle starts again
       if (this.alerts.some((a) => !before.has(a.id))) this.cycleStart = now;
       for (const a of this.alerts) if (!before.has(a.id)) appLog("alerts", `on screen: ${a.event} (${a.severity}) for ${a.area} ${a.until}`.trim());
@@ -211,12 +216,11 @@ export class EasService {
   cycle(): { on: boolean; changesAt: number | null } {
     const cfg = this.config(), now = Date.now(), cards = this.shown();
     if (!cards.length || cfg.hideSec <= 0) return { on: cards.length > 0, changesAt: null };
-    // the "on" stretch runs long enough to page through every alert (as a 1080p channel pages it)
-    const passMs = showPlan(cards.map((c) => cardPages(c, 1920, 1080).length), cfg).totalMs;
-    const s = { showSec: cfg.showSec, hideSec: cfg.hideSec, cycleStart: this.cycleStart };
-    const { show, period } = cycleTimes(s, passMs), into = (now - this.cycleStart) % period;
-    const on = cycleOn(s, now, passMs);
-    return { on, changesAt: now - into + (on ? show : period) };
+    // (paged as a 1080p channel pages it)
+    const st = stretchAt(cards, cards.map((c) => cardPages(c, 1920, 1080).length), { ...cfg, cycleStart: this.cycleStart }, now);
+    if (!st) return { on: false, changesAt: this.cycleStart };
+    const on = now < st.end;
+    return { on, changesAt: on ? st.end : st.next };
   }
 
   /** What's on screen right now (alerts, plus the test while it runs). */
@@ -229,7 +233,7 @@ export class EasService {
   private writeState(): void {
     const cfg = this.config();
     const state: EasState = { alerts: this.shown(), position: cfg.position, rotateSec: cfg.rotateSec, pageSec: cfg.pageSec,
-      showSec: cfg.showSec, hideSec: cfg.hideSec, cycleStart: this.cycleStart, updatedAt: 0 };
+      showSec: cfg.showSec, hideSec: cfg.hideSec, agedAfterSec: cfg.agedAfterSec, agedHideSec: cfg.agedHideSec, cycleStart: this.cycleStart, updatedAt: 0 };
     const json = JSON.stringify(state);
     this.status.alerts = state.alerts;
     this.status.testUntil = this.testUntil;
@@ -328,6 +332,15 @@ export class EasService {
     const card = cards[0] ?? testCard(`until ${formatClock(Date.now() + 5 * 60_000, this.store.get().tz)}`);
     return rasterize(alertCardSvg(card, w, h, 0, Math.max(1, cards.length)));
   }
+}
+
+/** When an alert was first issued. NWS sends each update as a new alert with its own id, so
+ *  an update keeps the time of the one it replaces; a watch upgraded to a warning is new. */
+function issuedAt(a: NwsAlert, prev: AlertCard[], now: number): number {
+  const refs = new Set((a.references ?? []).map((r) => r.identifier));
+  const sent = Date.parse(a.sent ?? "");
+  const earlier = prev.filter((p) => p.since && (p.id === a.id || (p.event === a.event && refs.has(p.id)))).map((p) => p.since!);
+  return Math.min(now, Number.isFinite(sent) ? sent : now, ...earlier);
 }
 
 /** An NWS alert as the card shows it. */

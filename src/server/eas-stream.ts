@@ -17,7 +17,7 @@
 import http from "node:http";
 import { readFileSync, watchFile } from "node:fs";
 import { rasterize, loadRasterizer } from "../overlays.js";
-import { alertCardSvg, bannerHeight, cardPages, showPlan, slotAt, streamVersion, type EasState } from "./eas-alerts.js";
+import { alertCardSvg, bannerHeight, cardPages, slotAt, streamVersion, stretchAt, type EasState, type Stretch } from "./eas-alerts.js";
 
 const arg = (name: string, d: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : d; };
 const PORT = Number(arg("port", "8735"));
@@ -38,21 +38,17 @@ const readState = () => {
   } catch { /* not written yet, or mid-write: keep what we have */ }
 };
 
-// ---- frames per size: the transparent one, and one per page of each active alert
-interface Frames { clear: Buffer; cards: Buffer[][]; }
+// ---- frames per size: the transparent one, and the pages of each active alert, drawn when
+// first needed (its "1 of 2" depends on which alerts it's showing with)
+interface Frames { clear: Buffer; pageCounts: number[]; cards: Map<string, Promise<(Buffer | null)[]>>; stretch: Stretch | null; stretchFor: EasState | null; }
 const frames = new Map<string, Promise<Frames>>();
 const clearPng = (w: number, h: number) => rasterize(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"></svg>`);
 function framesFor(w: number, h: number): Promise<Frames> {
   const key = `${w}x${h}`;
   let f = frames.get(key);
   if (!f) {
-    const alerts = state.alerts;
-    f = (async () => ({
-      clear: padded((await clearPng(w, bannerHeight(h)))!),
-      cards: await Promise.all(alerts.map((a, i) => Promise.all(cardPages(a, w, h).map((_, p) =>
-        rasterize(alertCardSvg(a, w, h, i, alerts.length, p)).then((b) => (b ? padded(b) : null), () => null)))
-        .then((pages) => (pages.every(Boolean) ? (pages as Buffer[]) : [])))),
-    }))();
+    const pageCounts = state.alerts.map((a) => cardPages(a, w, h).length);
+    f = (async () => ({ clear: padded((await clearPng(w, bannerHeight(h)))!), pageCounts, cards: new Map(), stretch: null, stretchFor: null }))();
     frames.set(key, f);
   }
   return f;
@@ -79,9 +75,20 @@ function padded(png: Buffer): Buffer {
  *  crawl; the test alert too, so the cycle can be tried), rotating when there are several,
  *  a page at a time when an alert's text is longer than the banner. */
 async function frameAt(w: number, h: number, at: number): Promise<Buffer> {
-  const f = await framesFor(w, h);
-  const slot = slotAt(showPlan(f.cards.map((c) => c.length), state), state, at);
-  return slot ? f.cards[slot.alert][slot.page] : f.clear;
+  const f = await framesFor(w, h), s = state;
+  if (f.pageCounts.length !== s.alerts.length) return f.clear; // the alerts changed just now: the next frame has them
+  // worked out once per stretch, not for every frame
+  if (f.stretchFor !== s || !f.stretch || at < f.stretch.start || at >= f.stretch.next) { f.stretch = stretchAt(s.alerts, f.pageCounts, s, at); f.stretchFor = s; }
+  const st = f.stretch, slot = slotAt(st, at);
+  if (!st || !slot) return f.clear;
+  const i = st.alerts[slot.alert], key = `${i}/${slot.alert}/${st.alerts.length}`;
+  let pages = f.cards.get(key);
+  if (!pages) {
+    pages = Promise.all(Array.from({ length: f.pageCounts[i] }, (_, p) =>
+      rasterize(alertCardSvg(s.alerts[i], w, h, slot.alert, st.alerts.length, p)).then((b) => (b ? padded(b) : null), () => null)));
+    f.cards.set(key, pages);
+  }
+  return (await pages)[slot.page] ?? f.clear;
 }
 
 let clients = 0;

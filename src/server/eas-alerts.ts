@@ -45,6 +45,10 @@ export interface EasConfig {
    *  repeating until it ends (hideSec 0 = on the whole time) */
   showSec: number;
   hideSec: number;
+  /** an alert active this long (seconds; 0: never) is old news: it's then off for
+   *  agedHideSec at a time instead of hideSec */
+  agedAfterSec: number;
+  agedHideSec: number;
   /** optional contact (email or site) sent to NWS in the User-Agent, as they ask */
   contact: string;
   /** the alert stream port; 0 = the scheduler's port + 5 */
@@ -55,7 +59,7 @@ export interface EasConfig {
 
 export const EAS_DEFAULTS: EasConfig = {
   enabled: false, lat: null, lon: null, place: "", area: "point", zones: [], zonesFor: "", minSeverity: "Severe", pollSec: 60, position: "bottom", rotateSec: 12,
-  pageSec: 8, showSec: 60, hideSec: 300, contact: "", streamPort: 0, keepStream: false,
+  pageSec: 8, showSec: 60, hideSec: 300, agedAfterSec: 3600, agedHideSec: 1800, contact: "", streamPort: 0, keepStream: false,
 };
 
 export const SEVERITIES = ["Extreme", "Severe", "Moderate", "Minor"] as const;
@@ -81,6 +85,8 @@ export interface AlertCard {
   headline: string;   // one or two sentences
   /** the whole text the banner pages through (headline, description, what to do) */
   text?: string;
+  /** when the alert was first issued (kept when NWS updates it): old ones show less often */
+  since?: number;
   test?: boolean;
 }
 
@@ -94,21 +100,9 @@ export interface EasState {
   showSec?: number;
   hideSec?: number;
   cycleStart?: number;
+  agedAfterSec?: number;
+  agedHideSec?: number;
   updatedAt: number;
-}
-
-/** Whether alerts are on screen at time `at`. Missing settings (a state file written by an
- *  older scheduler) mean the defaults, not "on the whole time". */
-export function cycleOn(s: Pick<EasState, "showSec" | "hideSec" | "cycleStart">, at: number, passMs = 0): boolean {
-  const { show, period } = cycleTimes(s, passMs), t = at - (s.cycleStart ?? 0);
-  if (!period) return true;
-  return t >= 0 && t % period < show;
-}
-/** The "on" stretch (at least `passMs`, one run through every alert's pages, so long text
- *  is shown to the end) and the whole on/off period (0: on the whole time). */
-export function cycleTimes(s: Pick<EasState, "showSec" | "hideSec">, passMs = 0): { show: number; period: number } {
-  const show = Math.max((s.showSec ?? EAS_DEFAULTS.showSec) * 1000, passMs), hide = (s.hideSec ?? EAS_DEFAULTS.hideSec) * 1000;
-  return { show, period: hide <= 0 ? 0 : show + hide };
 }
 
 /** Banner height for an output size (the layer is the banner, not the whole frame). */
@@ -180,16 +174,48 @@ export function showPlan(pageCounts: number[], s: Pick<EasState, "rotateSec" | "
   return { slots, totalMs: slots.reduce((t, x) => t + x.ms, 0) };
 }
 
-/** The alert and page on screen at `at` (null: none), counted from the start of the
- *  current "on" stretch, so each one starts again at the first alert's first page. */
-export function slotAt(plan: ShowPlan, s: Pick<EasState, "showSec" | "hideSec" | "cycleStart">, at: number): ShowPlan["slots"][number] | null {
-  if (!plan.slots.length || !cycleOn(s, at, plan.totalMs)) return null;
-  const { period } = cycleTimes(s, plan.totalMs);
-  let t = at - (s.cycleStart ?? 0);
-  if (period) t %= period;
-  t = ((t % plan.totalMs) + plan.totalMs) % plan.totalMs;
-  for (const x of plan.slots) { if (t < x.ms) return x; t -= x.ms; }
-  return plan.slots[0];
+/** The parts of the state (or settings) the on/off cycle runs on. Missing ones (a state
+ *  file written by an older scheduler) mean the defaults. */
+type CycleSettings = Pick<EasState, "rotateSec" | "pageSec" | "showSec" | "hideSec" | "agedAfterSec" | "agedHideSec" | "cycleStart">;
+
+/** One time the banner comes on: which alerts it shows (indexes), from when to when, and
+ *  when it comes on next. */
+export interface Stretch { alerts: number[]; plan: ShowPlan; start: number; end: number; next: number; }
+
+/** The latest stretch to have started by `at` (null: none has). Every alert shows at
+ *  cycleStart, then each comes back after its own time off: hideSec, or agedHideSec once
+ *  it's been active for agedAfterSec. So an old alert sits out most of the times a newer
+ *  one comes on. Worked out from cycleStart each time, so every channel agrees. */
+export function stretchAt(alerts: Pick<AlertCard, "since">[], pageCounts: number[], s: CycleSettings, at: number): Stretch | null {
+  if (!alerts.length) return null;
+  const show = (s.showSec ?? EAS_DEFAULTS.showSec) * 1000, hide = (s.hideSec ?? EAS_DEFAULTS.hideSec) * 1000;
+  const agedAfter = (s.agedAfterSec ?? EAS_DEFAULTS.agedAfterSec) * 1000, agedHide = Math.max(hide, (s.agedHideSec ?? EAS_DEFAULTS.agedHideSec) * 1000);
+  // (no cycleStart: count from midnight, not through every cycle since 1970)
+  let start = s.cycleStart || Math.floor(at / 86_400_000) * 86_400_000;
+  if (at < start) return null;
+  const all = alerts.map((_, i) => i);
+  if (hide <= 0) return { alerts: all, plan: showPlan(pageCounts, s), start, end: Infinity, next: Infinity };
+  const due = alerts.map(() => start);
+  for (;;) {
+    // one due before the next regular showing joins this one, rather than coming on alone
+    const on = all.filter((i) => due[i] <= start + hide);
+    const plan = showPlan(on.map((i) => pageCounts[i]), s);
+    // long enough to page through every alert, so long text is shown to the end
+    const end = start + Math.max(show, plan.totalMs);
+    for (const i of on) due[i] = end + (agedAfter > 0 && end - (alerts[i].since ?? end) >= agedAfter ? agedHide : hide);
+    const next = Math.min(...due);
+    if (at < next) return { alerts: on, plan, start, end, next };
+    start = next;
+  }
+}
+
+/** What's on screen at `at` during a stretch (null: none; it's in its time off). `alert`
+ *  counts within the stretch's own alerts. Starts at the first alert's first page. */
+export function slotAt(st: Stretch | null, at: number): ShowPlan["slots"][number] | null {
+  if (!st || at < st.start || at >= st.end || !st.plan.slots.length) return null;
+  let t = (at - st.start) % st.plan.totalMs;
+  for (const x of st.plan.slots) { if (t < x.ms) return x; t -= x.ms; }
+  return st.plan.slots[0];
 }
 
 /** The alert banner as SVG, `w` × `bannerHeight(h)`. `index`/`count` number the alerts when

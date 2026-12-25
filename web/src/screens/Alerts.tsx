@@ -164,6 +164,17 @@ export function Alerts() {
             until it ends or is cancelled. A new alert starts it over. If the alerts' text takes longer to page through than
             this, the banner stays up until it has all been shown. Hide for 0 minutes to keep alerts on screen the whole time.
           </p>
+          {cfg.hideSec > 0 && cfg.agedAfterSec !== undefined && <>
+            <div className="row">
+              <label>Show an alert less often once it's been active for (minutes)<input type="number" min={0} max={1440} value={cfg.agedAfterSec / 60} onChange={(e) => set({ agedAfterSec: Math.round(Number(e.target.value) * 60) })} /></label>
+              {cfg.agedAfterSec > 0 && <label>From then on, hide it for (minutes)<input type="number" min={cfg.hideSec / 60} max={360} value={cfg.agedHideSec / 60} onChange={(e) => set({ agedHideSec: Math.round(Number(e.target.value) * 60) })} /></label>}
+            </div>
+            <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+              For alerts that last for hours or days, like a freeze watch. Newer alerts still come up at the usual pace. An update from the
+              Weather Service shows right away but doesn't start the time over; a watch upgraded to a warning counts as a new alert.
+              Enter 0 minutes to always show alerts at the usual pace.
+            </p>
+          </>}
           <details>
             <summary className="muted" style={{ cursor: "pointer" }}>More settings</summary>
             <div className="form">
@@ -212,10 +223,12 @@ export function Alerts() {
             <details><summary className="muted" style={{ cursor: "pointer" }}>Alert stream log</summary><pre className="log">{st.stream.log.join("\n")}</pre></details>
           )}
 
-          <h3 style={{ marginBottom: 6 }}>On screen now</h3>
+          <h3 style={{ marginBottom: 6 }}>Active alerts</h3>
           {st.alerts.length === 0 ? <p className="muted" style={{ marginTop: 0 }}>Nothing. Channels show their programmes as usual.</p> : (
             <ul style={{ marginTop: 0 }}>
-              {st.alerts.map((a) => <li key={a.id}><b>{a.event}</b> <span className="muted">({a.test ? "test" : a.severity})</span> {a.area} {a.until}</li>)}
+              {st.alerts.map((a) => <li key={a.id}><b>{a.event}</b> <span className="muted">({a.test ? "test" : a.severity})</span> {a.area} {a.until}
+                {saved.hideSec > 0 && saved.agedAfterSec > 0 && a.since && Date.now() - a.since >= saved.agedAfterSec * 1000
+                  && <span className="muted"> · active a while, so shown about every {Math.round(saved.agedHideSec / 60)} min</span>}</li>)}
             </ul>
           )}
           {st.cycle?.changesAt && st.alerts.length > 0 && (
