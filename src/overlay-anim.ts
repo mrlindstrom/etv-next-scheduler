@@ -70,8 +70,12 @@ export interface LayerState {
 }
 export const FULL: LayerState = { opacity: 1, dx: 0, dy: 0, scale: 1, clip: null, chars: 1 };
 
+/** The top and bottom of the screen in artboard units (a 4:3 output reaches further). */
+export interface ScreenEdges { top: number; bottom: number }
+const SCREEN: ScreenEdges = { top: 0, bottom: AH };
+
 /** A layer's look `tMs` into the overlay's "in" (or "out") transition. */
-export function layerState(l: Geo, phase: "in" | "out", tMs: number): LayerState {
+export function layerState(l: Geo, phase: "in" | "out", tMs: number, screen = SCREEN): LayerState {
   const s = phase === "in" ? l.anim?.in : l.anim?.out;
   if (!s || s.type === "none") return FULL;
   const dur = Math.max(1, (s.duration ?? 0.5) * 1000), q = clamp01((tMs - (s.delay ?? 0) * 1000) / dur);
@@ -95,8 +99,8 @@ export function layerState(l: Geo, phase: "in" | "out", tMs: number): LayerState
     case "slide_down": st.dy = -(1 - p) * D; st.opacity = clamp01(lin * 1.6); break;
     case "fly_left": st.dx = -(1 - p) * (x + w); break;
     case "fly_right": st.dx = (1 - p) * (AW - x); break;
-    case "fly_up": st.dy = (1 - p) * (AH - y); break;
-    case "fly_down": st.dy = -(1 - p) * (y + h); break;
+    case "fly_up": st.dy = (1 - p) * (screen.bottom - y); break;
+    case "fly_down": st.dy = -(1 - p) * (y + h - screen.top); break;
     case "pop": st.scale = Math.max(0.01, 0.35 + 0.65 * p); st.opacity = clamp01(lin * 2.5); break;
     case "zoom": st.scale = 1.25 - 0.25 * p; st.opacity = lin; break;
     case "typewriter": st.chars = l.type === "text" ? p : 1; if (l.type !== "text") st.opacity = lin; break;
@@ -122,11 +126,11 @@ export function layerWindow(l: Geo, showMs: number): { start: number; end: numbe
  *  its "in" animation from its start, its "out" animation so it's gone by its own
  *  end — or, for layers that stay to the end, with everything else as the overlay
  *  leaves (`groupOutMs` = the slowest layer's out animation). */
-export function layerStateAt(l: Geo, tMs: number, showMs: number, groupOutMs: number): LayerState {
+export function layerStateAt(l: Geo, tMs: number, showMs: number, groupOutMs: number, screen = SCREEN): LayerState {
   const w = layerWindow(l, showMs);
   if (tMs < w.start || tMs >= w.end) return HIDDEN_STATE;
   const outStart = Math.max(w.start, w.own ? w.end - stepMs(l.anim?.out) : showMs - groupOutMs);
-  return tMs < outStart ? layerState(l, "in", tMs - w.start) : layerState(l, "out", tMs - outStart);
+  return tMs < outStart ? layerState(l, "in", tMs - w.start, screen) : layerState(l, "out", tMs - outStart, screen);
 }
 
 // ---- "Fades only — drawn live" -------------------------------------------------------

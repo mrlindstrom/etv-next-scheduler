@@ -642,6 +642,27 @@ function imageSize(b: Buffer): { w: number; h: number } | null {
   return null;
 }
 
+/** Like imageSize, with GIF and WebP too. */
+function pictureSize(b: Buffer): { w: number; h: number } | null {
+  if (b.length < 30) return null;
+  if (b.toString("latin1", 0, 3) === "GIF") return { w: b.readUInt16LE(6), h: b.readUInt16LE(8) };
+  if (b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") {
+    const kind = b.toString("latin1", 12, 16);
+    if (kind === "VP8X") return { w: b.readUIntLE(24, 3) + 1, h: b.readUIntLE(27, 3) + 1 };
+    if (kind === "VP8 ") return { w: b.readUInt16LE(26) & 0x3fff, h: b.readUInt16LE(28) & 0x3fff };
+    if (kind === "VP8L") { const n = b.readUInt32LE(21); return { w: (n & 0x3fff) + 1, h: ((n >>> 14) & 0x3fff) + 1 }; }
+    return null;
+  }
+  return imageSize(b);
+}
+/** The part of a layer's box its picture covers: whole picture, centred (as drawn in
+ *  the designer and in animation clips). */
+function fittedBox(b: Box, s: { w: number; h: number } | null): Box {
+  if (!s || !(s.w > 0 && s.h > 0)) return b;
+  const k = Math.min(b.w / s.w, b.h / s.h), w = s.w * k, h = s.h * k;
+  return Math.abs(w - b.w) < 1 && Math.abs(h - b.h) < 1 ? b : { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h };
+}
+
 /** A copy of a big PNG / JPEG scaled to `maxW` pixels wide (cached), or null to
  *  use the original. Huge images over a small bug are costly for every ffmpeg
  *  next starts, and next's Quick Sync path has been seen to drop segments
@@ -841,14 +862,21 @@ const stateKey = (states: LayerState[]) => JSON.stringify(states.map((st) => [st
  *  and go: "always on" has no appearance to time them in). Built as one clip. */
 export const isTimed = (o: Overlay) => (o.timing?.mode ?? "always") !== "always" && hasLayerTiming(o.layers);
 
+/** Whether the output has the artboard's shape (16:9). */
+const isWide = (out: { w: number; h: number }) => Math.abs(out.h - (out.w * ARTBOARD.h) / ARTBOARD.w) < 2;
+
 /** The overlay's transition clip for these template values (cached by content):
  *  the file, and where it sits in output pixels. */
 async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string, quiet?: boolean) => { data: string; mime: string } | null, opts: OverlayBuildOptions,
   problems: string[], shift = { x: 0, y: 0 }, part?: "out"): Promise<{ file: string; origin: { x: number; y: number }; made?: boolean } | null> {
   const out = opts.output!, t = o.timing ?? { mode: "always" };
-  const sx = out.w / ARTBOARD.w, sy = out.h / ARTBOARD.h;
-  // `shift` (output pixels) moves the whole drawing: inside a pillar/letterboxed picture
+  // one scale both ways, as next sizes the held still (by its width), so a 4:3 output
+  // doesn't stretch the drawing. `shift` (output pixels) moves all of it to where the
+  // still sits: down a taller frame, inside a pillar/letterboxed picture
+  const sx = out.w / ARTBOARD.w, sy = sx;
   const dX = shift.x / sx, dY = shift.y / sy;
+  const wide = isWide(out);
+  const screen = wide ? undefined : { top: -dY, bottom: out.h / sy - dY };
   const { inMs, outMs } = transitions(o);
   const showMs = Math.max(1, num(t.showSeconds, 10)) * 1000;
   const mode = t.mode || "always";
@@ -864,24 +892,24 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
     let prev = "";
     for (let tt = 0; tt < showMs; tt += STEP) {
       const env = fade === null ? 1 : fadeAt(tt, showMs, fade);
-      const states = o.layers.map((l) => { const s = onFrame(l, layerStateAt(l, tt, showMs, outMs), tt - layerWindow(l, showMs).start); return env < 1 ? { ...s, opacity: s.opacity * env } : s; });
+      const states = o.layers.map((l) => { const s = onFrame(l, layerStateAt(l, tt, showMs, outMs, screen), tt - layerWindow(l, showMs).start); return env < 1 ? { ...s, opacity: s.opacity * env } : s; });
       const k = stateKey(states);
       if (k !== prev) { app.push({ t: tt, states }); prev = k; }
     }
     app.push({ t: showMs, states: null });
   } else if (part === "out") {
   // an "always" overlay's exit: its own clip (where it falls depends on the item's length)
-  for (let j = 0; j <= nOut; j++) app.push({ t: j * STEP, states: o.layers.map((l) => layerState(l, "out", j * STEP)) });
+  for (let j = 0; j <= nOut; j++) app.push({ t: j * STEP, states: o.layers.map((l) => layerState(l, "out", j * STEP, screen)) });
   app.push({ t: (nOut + 1) * STEP, states: null });
   } else {
-  for (let j = 0; j <= nIn; j++) app.push({ t: j * STEP, states: o.layers.map((l) => onFrame(l, layerState(l, "in", j * STEP), j * STEP)) });
+  for (let j = 0; j <= nIn; j++) app.push({ t: j * STEP, states: o.layers.map((l) => onFrame(l, layerState(l, "in", j * STEP, screen), j * STEP)) });
   if (mode === "always") app.push({ t: (nIn + 1) * STEP, states: null });
   else {
     const holdMs = showMs - inMs - outMs;
     let outAt = showMs - outMs;
     if (holdMs > 0) app.push({ t: (nIn + 1) * STEP, states: null });
     else outAt = Math.max(outAt, (nIn + 1) * STEP);
-    for (let j = 0; j <= nOut; j++) app.push({ t: outAt + j * STEP, states: o.layers.map((l) => onFrame(l, layerState(l, "out", j * STEP), outAt + j * STEP)) });
+    for (let j = 0; j <= nOut; j++) app.push({ t: outAt + j * STEP, states: o.layers.map((l) => onFrame(l, layerState(l, "out", j * STEP, screen), outAt + j * STEP)) });
     app.push({ t: outAt + (nOut + 1) * STEP, states: null });
   }
   }
@@ -894,14 +922,14 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
   if (!Number.isFinite(x0)) return null;
   x0 += dX; x1 += dX; y0 += dY; y1 += dY;
   const ox = Math.max(0, 2 * Math.floor((Math.max(0, x0) * sx) / 2)), oy = Math.max(0, 2 * Math.floor((Math.max(0, y0) * sy) / 2));
-  const ex = Math.min(out.w, 2 * Math.ceil((Math.min(ARTBOARD.w, x1) * sx) / 2)), ey = Math.min(out.h, 2 * Math.ceil((Math.min(ARTBOARD.h, y1) * sy) / 2));
+  const ex = Math.min(out.w, 2 * Math.ceil((Math.min(ARTBOARD.w, x1) * sx) / 2)), ey = Math.min(out.h, 2 * Math.ceil((Math.min(out.h / sy, y1) * sy) / 2));
   const pw = ex - ox, ph = ey - oy;
   if (pw < 2 || ph < 2) return null;
   const view = { x: ox / sx - dX, y: oy / sy - dY, w: pw / sx, h: ph / sy };
 
   const texts = drawnKey(o, v);
   const moved = shift.x || shift.y ? { shift: [Math.round(shift.x), Math.round(shift.y)] } : {};
-  const key = createHash("sha1").update(JSON.stringify({ layers: o.layers, texts, mode, freq, showMs, out, fps: CLIP_FPS, v: 1, ...(part ? { part } : {}), ...(isTimed(o) ? { timed: true, fade: o.fadeSeconds ?? 1 } : {}), ...moved })).digest("hex");
+  const key = createHash("sha1").update(JSON.stringify({ layers: o.layers, texts, mode, freq, showMs, out, fps: CLIP_FPS, v: 1, ...(part ? { part } : {}), ...(isTimed(o) ? { timed: true, fade: o.fadeSeconds ?? 1 } : {}), ...(wide ? {} : { evenScale: true }), ...moved })).digest("hex");
   const file = join(opts.cacheDir, `${key}.mkv`);
   if (existsSync(file)) { try { const now = new Date(); utimesSync(file, now, now); } catch { /* ignore */ } return { file, origin: { x: ox, y: oy } }; }
 
@@ -1126,12 +1154,30 @@ export async function applyOverlays(
   // picture's edges (margins as percentages of the picture, size from the frame), but
   // the transition clip is a canvas at output pixels. The clip moves by the same amount
   // as the still, so the two line up. The picture's shape comes from the library.
+  // On an output that isn't 16:9, next also spreads the still's top margin over the taller
+  // frame while its size goes by the width: the clip moves down with it.
+  const clipShift = async (o: Overlay, v: OverlayVars, path: string | undefined): Promise<{ x: number; y: number }> => {
+    const p = o.withinContent ? await pictureShift(o, v, path) : { x: 0, y: 0 };
+    const { w, h } = opts.output!;
+    const b = isWide({ w, h }) ? null : await heldBox(o, v);
+    return b ? { x: p.x, y: p.y + Math.round(b.y * (h / ARTBOARD.h - w / ARTBOARD.w)) } : p;
+  };
+  // where an animated overlay's held still goes: a lone picture plays from its own file,
+  // so its place is the part of its box it covers, as the clip draws it
+  const heldBox = async (o: Overlay, v: OverlayVars): Promise<Box | null> => {
+    if (o.layers.length !== 1 || o.layers[0].type !== "image") return stillBox(o.layers);
+    const st = await still(o, v);
+    if (!st) return stillBox(o.layers);
+    if (!sizes.has(st.file)) { let s: { w: number; h: number } | null = null; try { s = pictureSize(readFileSync(st.file)); } catch { /* the box as it is */ } sizes.set(st.file, s); }
+    return fittedBox(st.box, sizes.get(st.file)!);
+  };
+  const sizes = new Map<string, { w: number; h: number } | null>();
   const pictureShift = async (o: Overlay, v: OverlayVars, path: string | undefined): Promise<{ x: number; y: number }> => {
     const W = opts.output!.w, H = opts.output!.h;
     const dar = (path && info(path)?.dar) || W / H;
     const cw = dar >= W / H ? W : H * dar, ch = dar >= W / H ? W / dar : H;
     if (Math.abs(cw - W) < 2 && Math.abs(ch - H) < 2) return { x: 0, y: 0 };
-    const b = (await still(o, v))?.box ?? stillBox(o.layers);
+    const b = await heldBox(o, v);
     if (!b) return { x: 0, y: 0 };
     return { x: Math.round((W - cw) / 2 + (b.x * (cw - W)) / ARTBOARD.w), y: Math.round((H - ch) / 2 + (b.y * (ch - H)) / ARTBOARD.h) };
   };
@@ -1145,14 +1191,14 @@ export async function applyOverlays(
   const memo = <T>(m: Map<string, T>, k: string, make: () => T): T => { let x = m.get(k); if (x === undefined) m.set(k, x = make()); return x; };
   const airable = async (o: Overlay, v: OverlayVars): Promise<Overlay> => {
     if (!videoTools) return o;
-    const W = opts.output?.w ?? ARTBOARD.w, H = opts.output?.h ?? ARTBOARD.h;
+    const W = opts.output?.w ?? ARTBOARD.w;
     let held = false;
     let layers = await Promise.all(o.layers.map(async (l): Promise<OverlayLayer> => {
       if (l.type !== "video") return l;
       const p = assetPath(resolveSrc(l.src, v), opts.assetsDir, opts.channelLogo, "video") || assetPath(resolveSrc(l.fallback, v), opts.assetsDir, opts.channelLogo, "video");
       if (!p || !existsSync(p)) return l; // said below
       if (l.hold && opts.output) {
-        const pw = px(l.w, W, ARTBOARD.w), ph = px(l.h, H, ARTBOARD.h);
+        const pw = px(l.w, W, ARTBOARD.w), ph = px(l.h, W, ARTBOARD.w); // one scale, as the clip is drawn
         const r = await memo(heldFiles, `${p}|${pw}x${ph}`, () => heldVideo(p, pw, ph, videoTools));
         if (r) {
           held = true;
@@ -1264,17 +1310,18 @@ export async function applyOverlays(
         const plan = animPlan(o, s, f, progSpan);
         if (!plan) continue;
         vars ??= overlayVars(cur, next, tz, { name: opts.channelName, number: opts.channelNumber });
-        const clip = await clipFor(o, vars, o.withinContent ? await pictureShift(o, vars, path) : undefined);
+        const shift = await clipShift(o, vars, path);
+        const clip = await clipFor(o, vars, shift);
         if (clip) {
           layers.push({ source: { source_type: "local", path: clip.file, in_point_ms: Math.max(0, Math.round(CLIP_AT - plan.offset)) }, kind: "canvas", location: "top_left", layout: { mode: "region", origin: clip.origin } } as GraphicsLayer);
           out.canvas = true;
           note(item.id, o.id, Math.max(0, plan.offset));
           const st = plan.hold ? await still(o, vars) : null;
-          if (st && plan.hold) layers.push({ source: { source_type: "local", path: st.file }, ...placement(st.box), kind: "media",
+          if (st && plan.hold) layers.push({ source: { source_type: "local", path: st.file }, ...placement((await heldBox(o, vars)) ?? st.box), kind: "media",
             ...fileOpacity(o, st.layerOpacity),
             ...(o.withinContent ? { within_source_content: true } : {}), timing: plan.hold } as GraphicsLayer);
           // "always": the exit transition at the item's end, from its own clip lined up the same way
-          const exit = plan.out != null ? await clipFor(o, vars, o.withinContent ? await pictureShift(o, vars, path) : undefined, "out") : null;
+          const exit = plan.out != null ? await clipFor(o, vars, shift, "out") : null;
           if (exit && plan.out != null) layers.push({ source: { source_type: "local", path: exit.file, in_point_ms: Math.max(0, Math.round(CLIP_AT - plan.out)) }, kind: "canvas", location: "top_left", layout: { mode: "region", origin: exit.origin } } as GraphicsLayer);
           const vt = o.layers.some((l) => l.type === "video") ? overlayTiming(o, s, f, progSpan) : null;
           if (vt) addVideos(o, vars, { kind: "media", ...(o.withinContent ? { within_source_content: true } : {}), ...(vt.timing ? { timing: vt.timing } : {}) });
