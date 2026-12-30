@@ -30,6 +30,7 @@ import type { Tz } from "./time.js";
 import { renderTemplate, TemplateDate, TemplateSpan, formatNetDate, ianaZone, toText } from "./scriban.js";
 import { parseOpacity, evaluate, type NativeFade } from "./ncalc.js";
 import { rasterize, svgBBox, addFontDir, fontAlias } from "./overlays.js";
+import { airableVideo } from "./overlay-video.js";
 
 export type LegacyKind = "image" | "text" | "motion" | "subtitle" | "script";
 export const LEGACY_KINDS: LegacyKind[] = ["image", "text", "motion", "subtitle", "script"];
@@ -410,7 +411,10 @@ export async function legacyLayers(el: LegacyElement, ctx: LegacyContext, deps: 
     if (show <= 0 || start >= len) return [];
     if (end === "hold" || end === "2") deps.problems.push("motion end_behavior: hold — next can't freeze the last frame, so the video keeps playing for the hold time");
     const scaled = yes(def.scale) ? { width_percent: numOr(def.scale_width_percent, 100) } : {};
-    return [{ z, layer: { kind: "media", source: { source_type: "local", path: src }, ...place, ...scaled,
+    // a WebM's transparency needs a copy next can read
+    const air = deps.ffprobe ? await airableVideo(src, scaled.width_percent ? (W * scaled.width_percent) / 100 : 0,
+      { ffprobe: deps.ffprobe, ffmpeg: deps.ffprobe.replace(/ffprobe(\.exe)?$/i, "ffmpeg$1"), cacheDir: deps.cacheDir, problems: deps.problems }) : src;
+    return [{ z, layer: { kind: "media", source: { source_type: "local", path: air }, ...place, ...scaled,
       timing: { timing_type: "periodic", clock: "content", frequency_ms: DAY, phase_offset_ms: Math.round(start), fade_ms: 20, hold_ms: Math.max(1, Math.round(show - 40)) } } as GraphicsLayer }];
   }
   // text: drawn here at the output size, placed as a full-frame picture

@@ -26,10 +26,10 @@ export { songTitle };
 import type { GuideEntry, ItemLabel } from "./engine.js";
 import { formatClock } from "./upnext-ass.js";
 import { localParts, localWeekday, type Tz } from "./time.js";
-import { layerState, layerStateAt, hasLayerTiming, fadeAt, stateBox, animLengths, isAnimated, drawsLive, liveFadeMs, layerWindow, FULL, type LayerAnim, type LayerAppear, type LayerState } from "./overlay-anim.js";
+import { layerState, layerStateAt, hasLayerTiming, fadeAt, stateBox, animLengths, isAnimated, drawsLive, asFades, liveFadeMs, layerWindow, FULL, type LayerAnim, type LayerAppear, type LayerState } from "./overlay-anim.js";
 import { holidayDate } from "./holidays.js";
 import { legacyLayers, legacyRef, type LegacyElement, type LegacyItemData } from "./legacy-graphics.js";
-import { spawn } from "node:child_process";
+import { airableVideo, heldVideo, runFfmpeg, type VideoTools } from "./overlay-video.js";
 import { cpus } from "node:os";
 
 export const ARTBOARD = { w: 1920, h: 1080 };
@@ -38,7 +38,8 @@ interface Box { x: number; y: number; w: number; h: number; opacity?: number; an
 export type OverlayLayer =
   // `src` may be `match:<name template>` — a picture in the pictures folder picked
   // by the schedule (e.g. `match:{{next_show}}`); `fallback` is used when none matches
-  | (Box & { type: "image"; src: string; fallback?: string })
+  // (`hold` / `seq`: only while building, a video that stays on its last frame: `src` is that frame)
+  | (Box & { type: "image"; src: string; fallback?: string; hold?: boolean; seq?: { file: string; frames: number } })
   | (Box & {
       type: "text"; text: string;
       font?: string; size?: number; color?: string; bold?: boolean; italic?: boolean; upper?: boolean;
@@ -51,7 +52,8 @@ export type OverlayLayer =
     })
   // gradient: from `color` to `to` ("transparent" = fade the colour out), across or down
   | (Box & { type: "box"; color?: string; radius?: number; border?: string; borderWidth?: number; gradient?: { to: string; dir?: "right" | "down" } })
-  | (Box & { type: "video"; src: string; fallback?: string });
+  // hold: play once and stay on the last frame (otherwise it loops)
+  | (Box & { type: "video"; src: string; fallback?: string; hold?: boolean });
 
 export interface OverlayTiming {
   /** always on | every N minutes (wall clock) | N seconds after a programme starts | N seconds before it ends
@@ -347,7 +349,7 @@ function stillBox(layers: OverlayLayer[]): Box | null {
  *  animation frame, each layer in its `states` look, drawn over `view` (artboard
  *  units) at `px` pixels. */
 export function overlaySvg(o: Overlay, v: OverlayVars, readAsset: (src: string, quiet?: boolean) => { data: string; mime: string } | null,
-  frame?: { states?: LayerState[]; view?: Box; px?: { w: number; h: number } }): { svg: string; box: Box } | null {
+  frame?: { states?: LayerState[]; view?: Box; px?: { w: number; h: number }; seqFrame?: (layer: number, k: number) => string }): { svg: string; box: Box } | null {
   const box = frame?.view ?? stillBox(o.layers);
   if (!box) return null;
   let defs = "", body = "";
@@ -368,7 +370,8 @@ export function overlaySvg(o: Overlay, v: OverlayVars, readAsset: (src: string, 
       el = `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="${num(l.radius, 0)}" fill="${fill}"${bw > 0 ? ` stroke="${esc(l.border || "#ffffff")}" stroke-width="${bw}"` : ""}${op}/>`;
     } else if (l.type === "image") {
       // a picture picked by the schedule, else its fallback (quiet: a miss with a fallback isn't a problem)
-      const a = readAsset(resolveSrc(l.src, v), !!l.fallback) ?? (l.fallback ? readAsset(resolveSrc(l.fallback, v)) : null);
+      const a = (l.seq && st.frame != null && frame?.seqFrame && existsSync(frame.seqFrame(i, st.frame)) ? { mime: "image/png", data: readFileSync(frame.seqFrame(i, st.frame)).toString("base64") } : null)
+        ?? readAsset(resolveSrc(l.src, v), !!l.fallback) ?? (l.fallback ? readAsset(resolveSrc(l.fallback, v)) : null);
       if (a) el = `<image x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" preserveAspectRatio="xMidYMid meet" href="data:${a.mime};base64,${a.data}"${op}/>`;
     } else if (l.type === "text") {
       let size = Math.max(4, num(l.size, 48));
@@ -702,12 +705,25 @@ const STEP = 1000 / CLIP_FPS;
 // 25-frame fade — so a "hard cut" fades over a second. 20 ms is under one frame.
 const CUT_FADE_MS = 20;
 
+/** How long an overlay takes to come in / go out: its animations, and a video that
+ *  plays once and holds counts as coming in (cut short if the overlay leaves first). */
+function transitions(o: Overlay): { inMs: number; outMs: number } {
+  const a = animLengths(o.layers);
+  const video = Math.max(0, ...o.layers.map((l) => (l.type === "image" && l.seq ? num(l.anim?.in?.delay, 0) * 1000 + l.seq.frames * STEP : 0)));
+  if (!video) return a;
+  const room = (o.timing?.mode ?? "always") === "always" ? Infinity : Math.max(0, Math.max(1, num(o.timing?.showSeconds, 10)) * 1000 - a.outMs);
+  return { inMs: Math.max(a.inMs, Math.min(video, room)), outMs: a.outMs };
+}
+/** A layer's look with the frame its play-once video is on, `tMs` after the layer came on. */
+const onFrame = (l: OverlayLayer, st: LayerState, tMs: number): LayerState => (l.type === "image" && l.seq
+  ? { ...st, frame: Math.min(l.seq.frames - 1, Math.max(0, Math.floor((tMs - num(l.anim?.in?.delay, 0) * 1000) / STEP + 0.001))) } : st);
+
 interface AnimPlan { offset: number; hold: PeriodicTiming | null; out?: number }
 /** Where the overlay's (first) appearance falls in this item, and the still layer's
  *  timing for the held part between the transitions. Null = not in this item. */
 function animPlan(o: Overlay, startMs: number, endMs: number, prog: { startMs: number; stopMs: number } | undefined): AnimPlan | null {
   const t = o.timing ?? { mode: "always" };
-  const { inMs, outMs } = animLengths(o.layers);
+  const { inMs, outMs } = transitions(o);
   const showMs = Math.max(1, num(t.showSeconds, 10)) * 1000;
   const timed = isTimed(o); // the clip holds the whole appearance: no still in between
   const hold = (phase: number, len: number, freq: number): PeriodicTiming | null =>
@@ -739,16 +755,6 @@ function animPlan(o: Overlay, startMs: number, endMs: number, prog: { startMs: n
   const at = t.mode === "start" ? prog.startMs + off : prog.stopMs - off;
   if (at < startMs || at >= endMs) return null;
   return { offset: at - startMs, hold: hold(at - startMs + inMs, len, DAY) };
-}
-
-function runFfmpeg(ffmpeg: string, args: string[]): Promise<string> {
-  return new Promise((res) => {
-    let err = "";
-    const p = spawn(ffmpeg, args, { windowsHide: true });
-    p.stderr.on("data", (d) => { err += d; if (err.length > 4000) err = err.slice(-4000); });
-    p.on("error", (e) => res(String(e.message)));
-    p.on("close", (code) => res(code === 0 ? "" : err.trim().split(/\r?\n/).slice(-2).join(" ") || `ffmpeg exited ${code}`));
-  });
 }
 
 /** The show details a set of layers uses (so a live layer's address carries only those). */
@@ -829,7 +835,7 @@ function liveLayers(o: Overlay, v: OverlayVars, base: PeriodicTiming, opts: Over
 const mediaKey = (p: string) => (/^[A-Za-z]:|\\/.test(p) ? p.replace(/\\/g, "/").toLowerCase() : p);
 
 /** Frames that would draw the same picture share a key (rounded to 1/100). */
-const stateKey = (states: LayerState[]) => JSON.stringify(states.map((st) => [st.opacity, st.dx, st.dy, st.scale, st.clip, st.chars].map((n) => (typeof n === "number" ? Math.round(n * 100) / 100 : n))));
+const stateKey = (states: LayerState[]) => JSON.stringify(states.map((st) => [st.opacity, st.dx, st.dy, st.scale, st.clip, st.chars, st.frame ?? 0].map((n) => (typeof n === "number" ? Math.round(n * 100) / 100 : n))));
 
 /** An overlay whose layers have their own times on screen (only overlays that come
  *  and go: "always on" has no appearance to time them in). Built as one clip. */
@@ -843,7 +849,7 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
   const sx = out.w / ARTBOARD.w, sy = out.h / ARTBOARD.h;
   // `shift` (output pixels) moves the whole drawing: inside a pillar/letterboxed picture
   const dX = shift.x / sx, dY = shift.y / sy;
-  const { inMs, outMs } = animLengths(o.layers);
+  const { inMs, outMs } = transitions(o);
   const showMs = Math.max(1, num(t.showSeconds, 10)) * 1000;
   const mode = t.mode || "always";
   const freq = Math.max(1, num(t.everyMinutes, 15)) * 60_000;
@@ -858,7 +864,7 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
     let prev = "";
     for (let tt = 0; tt < showMs; tt += STEP) {
       const env = fade === null ? 1 : fadeAt(tt, showMs, fade);
-      const states = o.layers.map((l) => { const s = layerStateAt(l, tt, showMs, outMs); return env < 1 ? { ...s, opacity: s.opacity * env } : s; });
+      const states = o.layers.map((l) => { const s = onFrame(l, layerStateAt(l, tt, showMs, outMs), tt - layerWindow(l, showMs).start); return env < 1 ? { ...s, opacity: s.opacity * env } : s; });
       const k = stateKey(states);
       if (k !== prev) { app.push({ t: tt, states }); prev = k; }
     }
@@ -868,14 +874,14 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
   for (let j = 0; j <= nOut; j++) app.push({ t: j * STEP, states: o.layers.map((l) => layerState(l, "out", j * STEP)) });
   app.push({ t: (nOut + 1) * STEP, states: null });
   } else {
-  for (let j = 0; j <= nIn; j++) app.push({ t: j * STEP, states: o.layers.map((l) => layerState(l, "in", j * STEP)) });
+  for (let j = 0; j <= nIn; j++) app.push({ t: j * STEP, states: o.layers.map((l) => onFrame(l, layerState(l, "in", j * STEP), j * STEP)) });
   if (mode === "always") app.push({ t: (nIn + 1) * STEP, states: null });
   else {
     const holdMs = showMs - inMs - outMs;
     let outAt = showMs - outMs;
     if (holdMs > 0) app.push({ t: (nIn + 1) * STEP, states: null });
     else outAt = Math.max(outAt, (nIn + 1) * STEP);
-    for (let j = 0; j <= nOut; j++) app.push({ t: outAt + j * STEP, states: o.layers.map((l) => layerState(l, "out", j * STEP)) });
+    for (let j = 0; j <= nOut; j++) app.push({ t: outAt + j * STEP, states: o.layers.map((l) => onFrame(l, layerState(l, "out", j * STEP), outAt + j * STEP)) });
     app.push({ t: outAt + (nOut + 1) * STEP, states: null });
   }
   }
@@ -902,7 +908,17 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
   // render each distinct frame once
   const tmp = join(opts.cacheDir, `tmp-${key}`);
   await mkdir(tmp, { recursive: true });
-  // each distinct frame drawn once; frames draw at the same time (resvg's threads)
+  // the frames of videos that play once and hold
+  const seqFrame = (layer: number, k: number) => join(tmp, `v${layer}-${String(k + 1).padStart(5, "0")}.png`);
+  for (const [i, l] of o.layers.entries()) {
+    if (l.type !== "image" || !l.seq || part === "out") continue;
+    const err = await runFfmpeg(opts.ffmpeg!, ["-hide_banner", "-loglevel", "error", "-y", "-i", l.seq.file, "-fps_mode", "passthrough", join(tmp, `v${i}-%05d.png`)]);
+    if (err) { problems.push(`couldn't read an overlay video's frames: ${err}`); try { await rm(tmp, { recursive: true, force: true }); } catch { /* ignore */ } return null; }
+  }
+  // each distinct frame drawn once; frames draw at the same time (resvg's threads),
+  // a few at a time so a video's frames aren't all in memory together
+  let drawing = 0;
+  const queue: (() => void)[] = [];
   const pngs = new Map<string, Promise<string | null>>();
   let nFrame = 0;
   const frameFile = (states: LayerState[] | null): Promise<string | null> => {
@@ -910,18 +926,24 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
     const have = pngs.get(k);
     if (have) return have;
     const job = (async () => {
-      const svg = states ? overlaySvg(o, v, readAsset, { states, view, px: { w: pw, h: ph } })?.svg
+      if (drawing >= 12) await new Promise<void>((go) => queue.push(go));
+      drawing++;
+      try {
+      const svg = states ? overlaySvg(o, v, readAsset, { states, view, px: { w: pw, h: ph }, seqFrame })?.svg
         : `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}"/>`;
       const png = svg ? await rasterize(svg) : null;
       if (!png) return null;
       const p = join(tmp, `f${String(nFrame++).padStart(4, "0")}.png`);
       await writeFile(p, png);
       return p;
+      } finally { drawing--; queue.shift()?.(); }
     })();
     pngs.set(k, job);
     return job;
   };
-  const appearances = mode === "every" ? Math.min(400, Math.ceil((6 * 3_600_000) / freq) + 2) : 1;
+  // (a video's frames are in every appearance: cover 3 hours of them instead of 6)
+  const hours = o.layers.some((l) => l.type === "image" && l.seq) ? 3 : 6;
+  const appearances = mode === "every" ? Math.min(400, Math.ceil((hours * 3_600_000) / freq) + 2) : 1;
   const frames: { t: number; file: string }[] = [];
   const blank = await frameFile(null);
   if (!blank) { problems.push("animated overlays need the SVG rasterizer (@resvg/resvg-js) — run npm install"); return null; }
@@ -1114,6 +1136,39 @@ export async function applyOverlays(
     return { x: Math.round((W - cw) / 2 + (b.x * (cw - W)) / ARTBOARD.w), y: Math.round((H - ch) / 2 + (b.y * (ch - H)) / ARTBOARD.h) };
   };
 
+  // videos as next can air them: a copy that keeps a WebM's transparency, and one that
+  // stays on its last frame becomes that frame plus the frames that lead up to it
+  const videoTools: VideoTools | null = opts.ffmpeg ? { ffmpeg: opts.ffmpeg, ffprobe, cacheDir: opts.cacheDir, problems: out.problems } : null;
+  const px = (n: number, of: number, art: number) => Math.max(2, 2 * Math.round((n * of) / art / 2));
+  // each file looked at once a build, however many items it's on
+  const heldFiles = new Map<string, ReturnType<typeof heldVideo>>(), airFiles = new Map<string, Promise<string>>();
+  const memo = <T>(m: Map<string, T>, k: string, make: () => T): T => { let x = m.get(k); if (x === undefined) m.set(k, x = make()); return x; };
+  const airable = async (o: Overlay, v: OverlayVars): Promise<Overlay> => {
+    if (!videoTools) return o;
+    const W = opts.output?.w ?? ARTBOARD.w, H = opts.output?.h ?? ARTBOARD.h;
+    let held = false;
+    let layers = await Promise.all(o.layers.map(async (l): Promise<OverlayLayer> => {
+      if (l.type !== "video") return l;
+      const p = assetPath(resolveSrc(l.src, v), opts.assetsDir, opts.channelLogo, "video") || assetPath(resolveSrc(l.fallback, v), opts.assetsDir, opts.channelLogo, "video");
+      if (!p || !existsSync(p)) return l; // said below
+      if (l.hold && opts.output) {
+        const pw = px(l.w, W, ARTBOARD.w), ph = px(l.h, H, ARTBOARD.h);
+        const r = await memo(heldFiles, `${p}|${pw}x${ph}`, () => heldVideo(p, pw, ph, videoTools));
+        if (r) {
+          held = true;
+          const { type: _t, src: _s, fallback: _f, ...box } = l;
+          return { ...box, type: "image", src: r.last, seq: { file: r.seq, frames: r.frames } };
+        }
+      }
+      return { ...l, src: await memo(airFiles, `${p}|${l.w}`, () => airableVideo(p, px(l.w, W, ARTBOARD.w), videoTools)) };
+    }));
+    if (!held) return { ...o, layers };
+    // it's drawn into a clip, which next doesn't fade: put the overlay's fades and opacity in the drawing
+    if ((o.timing?.mode ?? "always") !== "always" && !isAnimated(layers) && !isTimed(o) && num(o.fadeSeconds, 1) > 0) layers = asFades(layers, Math.min(num(o.fadeSeconds, 1), Math.max(1, num(o.timing?.showSeconds, 10)) / 3));
+    if (o.opacity != null && o.opacity < 100) layers = layers.map((l) => ({ ...l, opacity: ((l.opacity ?? 100) * Math.max(0, o.opacity!)) / 100 }));
+    return { ...o, layers, opacity: undefined };
+  };
+
   // each programme's own span: from its first to its last programme (non-filler)
   // item, so "before the end" lands in the show, not in the padding after it
   const span = new Map<GuideEntry, { startMs: number; stopMs: number }>();
@@ -1149,8 +1204,19 @@ export async function applyOverlays(
     const layers: GraphicsLayer[] = [];
     const legacyZ: { z: number; layer: GraphicsLayer }[] = []; // legacy elements, stacked by z_index at the end
     let vars: OverlayVars | null = null;
+    // its looping videos, each a layer of its own
+    const addVideos = (o: Overlay, vars: OverlayVars, common: Partial<GraphicsLayer>) => {
+      for (const l of o.layers) {
+        if (l.type !== "video") continue;
+        const want = resolveSrc(l.src, vars);
+        const p = assetPath(want, opts.assetsDir, opts.channelLogo, "video") || assetPath(resolveSrc(l.fallback, vars), opts.assetsDir, opts.channelLogo, "video");
+        if (!p && want.startsWith(MATCH_PREFIX)) { if (want.length > MATCH_PREFIX.length) unmatched.add(want.slice(MATCH_PREFIX.length)); continue; }
+        if (!existsSync(p)) { out.problems.push(`video ${l.src} isn't on this machine`); continue; }
+        layers.push({ source: { source_type: "local", path: p }, ...placement(l), ...common, ...fileOpacity(o, l.opacity) } as GraphicsLayer);
+      }
+    };
     for (const ref of [...new Set(ids)]) {
-      const o = find(ref);
+      let o = find(ref);
       if (!o) { missing.add(ref); continue; }
       if (o.timing?.mode === "media") {
         // only over its own file (a channel can list it too; it still waits for the file), filler or not
@@ -1172,6 +1238,11 @@ export async function applyOverlays(
         continue;
       }
       const progSpan = cur ? (span.get(cur) ?? cur) : undefined;
+      if (o.layers.some((l) => l.type === "video")) {
+        vars ??= overlayVars(cur, next, tz, { name: opts.channelName, number: opts.channelNumber });
+        o = await airable(o, vars);
+      }
+      const clipped = o.layers.some((l) => l.type === "image" && l.seq);
       // drawn live: a PNG per run of layers that share a time on screen, fetched from
       // this scheduler as it airs; next fades each one itself (no pre-render)
       if ((isAnimated(o.layers) || isTimed(o)) && drawsLive(o) && opts.liveBase) {
@@ -1189,7 +1260,7 @@ export async function applyOverlays(
         }
       }
       // animated: the transition clip (canvas) + the held still between transitions
-      if ((isAnimated(o.layers) || isTimed(o)) && !o.anchor && opts.ffmpeg && opts.output) {
+      if ((isAnimated(o.layers) || isTimed(o) || clipped) && !o.anchor && opts.ffmpeg && opts.output) {
         const plan = animPlan(o, s, f, progSpan);
         if (!plan) continue;
         vars ??= overlayVars(cur, next, tz, { name: opts.channelName, number: opts.channelNumber });
@@ -1205,6 +1276,8 @@ export async function applyOverlays(
           // "always": the exit transition at the item's end, from its own clip lined up the same way
           const exit = plan.out != null ? await clipFor(o, vars, o.withinContent ? await pictureShift(o, vars, path) : undefined, "out") : null;
           if (exit && plan.out != null) layers.push({ source: { source_type: "local", path: exit.file, in_point_ms: Math.max(0, Math.round(CLIP_AT - plan.out)) }, kind: "canvas", location: "top_left", layout: { mode: "region", origin: exit.origin } } as GraphicsLayer);
+          const vt = o.layers.some((l) => l.type === "video") ? overlayTiming(o, s, f, progSpan) : null;
+          if (vt) addVideos(o, vars, { kind: "media", ...(o.withinContent ? { within_source_content: true } : {}), ...(vt.timing ? { timing: vt.timing } : {}) });
           continue;
         }
       }
@@ -1226,14 +1299,7 @@ export async function applyOverlays(
           : placement(st.box);
         layers.push({ source: { source_type: "local", path: st.file }, ...place, ...common, ...fileOpacity(o, st.layerOpacity) } as GraphicsLayer);
       }
-      for (const l of o.layers) {
-        if (l.type !== "video") continue;
-        const want = resolveSrc(l.src, vars);
-        const p = assetPath(want, opts.assetsDir, opts.channelLogo, "video") || assetPath(resolveSrc(l.fallback, vars), opts.assetsDir, opts.channelLogo, "video");
-        if (!p && want.startsWith(MATCH_PREFIX)) { if (want.length > MATCH_PREFIX.length) unmatched.add(want.slice(MATCH_PREFIX.length)); continue; }
-        if (!existsSync(p)) { out.problems.push(`video ${l.src} isn't on this machine`); continue; }
-        layers.push({ source: { source_type: "local", path: p }, ...placement(l), ...common, ...fileOpacity(o, l.opacity) } as GraphicsLayer);
-      }
+      addVideos(o, vars, common);
     }
     // next draws later layers on top: legacy elements by z_index, lowest first
     if (legacyZ.length) layers.push(...legacyZ.sort((a, b) => a.z - b.z).map((x) => x.layer));

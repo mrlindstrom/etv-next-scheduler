@@ -94,7 +94,7 @@ export function PicturesCard({ onChange }: { onChange?: () => void }) {
 
 /** A match layer on the canvas: the picture the sample values pick, else its
  *  fallback, else a placeholder naming what it looks for. */
-export function MatchImage({ src, fallback, vars, style, video }: { src: string; fallback?: string; vars: Record<string, string>; style: React.CSSProperties; video?: boolean }) {
+export function MatchImage({ src, fallback, vars, style, video, hold }: { src: string; fallback?: string; vars: Record<string, string>; style: React.CSSProperties; video?: boolean; hold?: boolean }) {
   const want = resolveMatch(src, vars), alt = fallback ? resolveMatch(fallback, vars) : "";
   const [stage, setStage] = useState(0); // 0: the match, 1: the fallback, 2: placeholder
   useEffect(() => setStage(0), [want, alt]);
@@ -110,7 +110,7 @@ export function MatchImage({ src, fallback, vars, style, video }: { src: string;
   }
   const next = () => setStage(cur === want ? 1 : 2);
   return video
-    ? <video key={cur} src={url(cur)} muted loop autoPlay playsInline style={{ ...style, objectFit: "contain" }} onError={next} />
+    ? <video key={`${cur}${hold ? "|hold" : ""}`} src={url(cur)} muted loop={!hold} autoPlay playsInline style={{ ...style, objectFit: "contain" }} onError={next} />
     : <img key={cur} src={url(cur)} draggable={false} alt="" style={{ ...style, objectFit: "contain" }} onError={next} />;
 }
 

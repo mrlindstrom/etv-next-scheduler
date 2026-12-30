@@ -992,14 +992,26 @@ function boxFill(l: Extract<Layer, { type: "box" }>): string {
   const to = l.gradient.to === "transparent" ? `${c.length === 7 ? c : "#000000"}00` : l.gradient.to;
   return `linear-gradient(${l.gradient.dir === "down" ? "to bottom" : "to right"}, ${c}, ${to})`;
 }
+/** A video layer: loops, or plays once and stays on its last frame (as it airs).
+ *  The "ov-replay" window event plays a held one again. */
+function LayerVideo({ src, hold, style }: { src: string; hold?: boolean; style: React.CSSProperties }) {
+  const el = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const again = () => { const v = el.current; if (v) { v.currentTime = 0; void v.play().catch(() => { /* not ready */ }); } };
+    window.addEventListener("ov-replay", again);
+    if (!hold && el.current?.ended) again();
+    return () => window.removeEventListener("ov-replay", again);
+  }, [hold]);
+  return <video ref={el} src={src} muted loop={!hold} autoPlay playsInline style={style} />;
+}
 function LayerView({ l, scale, vars, inner, chars = 1 }: { l: Layer; scale: number; vars: Record<string, string>; inner?: boolean; chars?: number }) {
   // explicit width / height: images and videos ignore inset:0 and show at their own pixel size
   const pos: React.CSSProperties = inner ? { position: "absolute", left: 0, top: 0, width: "100%", height: "100%" } : { position: "absolute", left: l.x * scale, top: l.y * scale, width: l.w * scale, height: l.h * scale };
   const op = l.opacity != null && l.opacity < 100 ? l.opacity / 100 : undefined;
   if (l.type === "box") return <div style={{ ...pos, background: boxFill(l), borderRadius: (l.radius ?? 0) * scale, opacity: op, border: l.borderWidth ? `${l.borderWidth * scale}px solid ${l.border || "#fff"}` : undefined, boxSizing: "border-box" }} />;
-  if ((l.type === "image" || l.type === "video") && l.src.startsWith(MATCH_PREFIX)) return <MatchImage src={l.src} fallback={l.fallback} vars={vars} video={l.type === "video"} style={{ ...pos, opacity: op, pointerEvents: "none" }} />;
+  if ((l.type === "image" || l.type === "video") && l.src.startsWith(MATCH_PREFIX)) return <MatchImage src={l.src} fallback={l.fallback} vars={vars} video={l.type === "video"} hold={l.type === "video" && l.hold} style={{ ...pos, opacity: op, pointerEvents: "none" }} />;
   if (l.type === "image") return <img src={overlayAssetSrc(l.src)} draggable={false} alt="" style={{ ...pos, objectFit: "contain", opacity: op, pointerEvents: "none" }} />;
-  if (l.type === "video") return <video src={overlayAssetSrc(l.src)} muted loop autoPlay playsInline style={{ ...pos, objectFit: "contain", opacity: op, pointerEvents: "none" }} />;
+  if (l.type === "video") return <LayerVideo src={overlayAssetSrc(l.src)} hold={l.hold} style={{ ...pos, objectFit: "contain", opacity: op, pointerEvents: "none" }} />;
   let text = fill(l.text ?? "", vars);
   if (l.upper) text = text.toUpperCase();
   let base = l.size ?? 48;
@@ -1111,7 +1123,22 @@ function LayerProps({ l, i, setLayer, textRef, onReplace, onDuplicate, onDelete,
         <>
           <button onClick={() => replaceRef.current?.click()}>Replace {l.type}…</button>
           <input ref={replaceRef} type="file" accept={l.type === "image" ? "image/*" : "video/*"} hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onReplace(f); e.target.value = ""; }} />
-          {l.type === "video" && <p className="muted" style={{ fontSize: 12 }}>Videos play over the show (with transparency if the file has it) and loop while the overlay is up.</p>}
+        </>
+      )}
+      {l.type === "video" && (
+        <>
+          <label>When the video ends
+            <select value={l.hold ? "hold" : "loop"} onChange={(e) => { set({ hold: e.target.value === "hold" ? true : undefined }); if (e.target.value === "hold") window.dispatchEvent(new Event("ov-replay")); }}>
+              <option value="loop">Play it again (loop)</option>
+              <option value="hold">Stay on the last frame</option>
+            </select>
+          </label>
+          {l.hold && <button onClick={() => window.dispatchEvent(new Event("ov-replay"))}>▶ Play it again here</button>}
+          <p className="muted" style={{ fontSize: 12 }}>
+            {l.hold
+              ? "It plays once each time the overlay comes on, then its last frame stays up. An always-on overlay comes on again after each break. For videos up to 30 seconds; needs ErsatzTV next 0.2.3 or newer."
+              : "It loops while the overlay is up."} Transparent videos (WebM, or MOV with transparency) stay transparent on air.
+          </p>
         </>
       )}
       <OnScreen l={l} set={set} timedMode={timedMode} showMs={showMs} />

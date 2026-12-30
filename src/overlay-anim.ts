@@ -55,7 +55,7 @@ const stepMs = (s?: AnimStep) => (s && s.type !== "none" ? Math.max(0, (s.delay 
 /** When a layer is on screen within each appearance of its overlay: `at` seconds
  *  after the overlay appears, for `for` seconds (none: until the overlay goes off). */
 export interface LayerAppear { at?: number; for?: number }
-interface Geo { x: number; y: number; w: number; h: number; type: string; anim?: LayerAnim; appear?: LayerAppear }
+interface Geo { x: number; y: number; w: number; h: number; type: string; anim?: LayerAnim; appear?: LayerAppear; hold?: boolean }
 /** How long the whole overlay takes to come in / go out (the slowest layer). */
 export function animLengths(layers: Geo[]): { inMs: number; outMs: number } {
   return { inMs: Math.max(0, ...layers.map((l) => stepMs(l.anim?.in))), outMs: Math.max(0, ...layers.map((l) => stepMs(l.anim?.out))) };
@@ -66,6 +66,7 @@ export interface LayerState {
   opacity: number; dx: number; dy: number; scale: number;
   clip: { x: number; y: number; w: number; h: number } | null; // artboard coordinates
   chars: number;    // typewriter: the share of the text shown (0..1)
+  frame?: number;   // a video that plays once: which of its frames shows
 }
 export const FULL: LayerState = { opacity: 1, dx: 0, dy: 0, scale: 1, clip: null, chars: 1 };
 
@@ -135,11 +136,14 @@ export function layerStateAt(l: Geo, tMs: number, showMs: number, groupOutMs: nu
 type MotionOverlay = { motion?: "live" | "rendered"; timing?: { mode?: string }; anchor?: unknown; layers: Geo[] };
 /** Whether every layer only fades (or doesn't animate at all). */
 export const onlyFades = (layers: Geo[]) => layers.every((l) => [l.anim?.in, l.anim?.out].every((s) => !s || s.type === "none" || s.type === "fade"));
+/** Whether a video layer plays once and stays on its last frame. */
+export const holdsVideo = (layers: Geo[]) => layers.some((l) => !!l.hold);
 /** Whether builds draw this overlay live: set to, or (automatic) it only fades.
- *  Never for "always on" overlays or imported watermarks (those are stills). */
+ *  Never for "always on" overlays or imported watermarks (those are stills), or a
+ *  video that stays on its last frame (next can't freeze one, so it's pre-rendered). */
 export function drawsLive(o: MotionOverlay): boolean {
   if ((o.timing?.mode ?? "always") === "always" || o.anchor) return false;
-  if (o.motion === "rendered") return false;
+  if (o.motion === "rendered" || holdsVideo(o.layers)) return false;
   return o.motion === "live" || onlyFades(o.layers);
 }
 /** A layer's live fade (ms): its "comes on" length, else the overlay's fade setting. */
