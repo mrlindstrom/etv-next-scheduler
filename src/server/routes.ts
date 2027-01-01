@@ -42,6 +42,7 @@ import { parseCollectionRef } from "../collection-ref.js";
 import type { MediaItem } from "../model.js";
 import { overlayExamplesDir, overlayOptionsFor, overlayAssetsDir, overlayCacheDir, overlayAssetFile, saveOverlayAsset, pruneOverlayCache, newOverlayId, MAX_VIDEO_BYTES, overlayPicturesDir, listPictures, savePicture, pictureFile, overlayFontsDir, listOverlayFonts, saveOverlayFont, overlayFontFile, deleteOverlayFont } from "./overlay-library.js";
 import { exportOverlays, importOverlays, PACK_CONTENT_TYPE, MAX_PACK_BYTES } from "./overlay-share.js";
+import { fitToOutput } from "../overlay-anim.js";
 import { OVERLAY_FIELDS, OVERLAY_SLOTS, sampleVars, overlaySvg, rasterize, loadRasterizer, assetPath, fillTemplate, findPicture, fontFamilyNames, type Overlay } from "../overlays.js";
 import { planLegacyImportMulti, applyLegacyImport, applyLegacyLogos, applyLegacyWatermarks, checkPlanContent, normalizeChannelNumber, type ContentCheck } from "./legacy-channels.js";
 import { parseArtRef, artPosterPath, artImageUrl } from "../art-ref.js";
@@ -1005,15 +1006,18 @@ export async function registerRoutes(app: FastifyInstance, store: ConfigStore, s
     const key = req.url;
     let png = livePngs.get(key);
     if (!png) {
-      const o = store.getOverlay(String(q.o ?? "")) as Overlay | null;
+      let o = store.getOverlay(String(q.o ?? "")) as Overlay | null;
+      // s = the output it's fitted to (an overlay with a canvas shape)
+      const size = /^(\d+)x(\d+)$/.exec(String(q.s ?? ""));
+      if (o && size) o = fitToOutput(o, Number(size[1]), Number(size[2]));
       const W = Math.max(2, Math.min(7680, Number(q.w) || 1920)), H = Math.max(2, Math.min(4320, Number(q.h) || 1080));
       // b = the part of the artboard to draw (an overlay placed inside the picture); else all of it
       const b = String(q.b ?? "").split(",").map(Number);
-      const view = b.length === 4 && b.every(Number.isFinite) && b[2] > 0 && b[3] > 0 ? { x: b[0], y: b[1], w: b[2], h: b[3] } : { x: 0, y: 0, w: 1920, h: 1080 };
+      const view = b.length === 4 && b.every(Number.isFinite) && b[2] > 0 && b[3] > 0 ? { x: b[0], y: b[1], w: b[2], h: b[3] } : { x: 0, y: 0, w: 1920, h: o?.canvasH ?? 1080 };
       let vars: Record<string, string> = {};
       try { vars = JSON.parse(Buffer.from(String(q.d ?? ""), "base64url").toString("utf8")) ?? {}; } catch { /* none */ }
       const idx = String(q.l ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n >= 0);
-      const layers = o ? idx.map((i) => o.layers[i]).filter(Boolean) : [];
+      const from = o?.layers ?? [], layers = idx.map((i) => from[i]).filter(Boolean);
       const oo = overlayOptionsFor(store, String(q.c ?? ""), ROOT); // asset folder, channel logo, pictures folder
       await loadRasterizer();
       const s = overlaySvg({ ...(o ?? { id: "", name: "", timing: { mode: "always" } }), layers } as Overlay, vars, (src) => {

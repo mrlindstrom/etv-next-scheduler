@@ -143,8 +143,6 @@ export function registerGraphicsRoutes(app: FastifyInstance, store: ConfigStore,
     const ch = String(q.ch ?? h["x-etv-channel"] ?? "").trim();
     const theme = String(q.theme || "splat");
     const count = Math.max(1, Math.min(6, Number(q.n) || cfg.upNext.count || 3));
-    const width = Math.max(16, Number(q.w) || cfg.video.width || 1920);
-    const height = Math.max(16, Number(q.h) || cfg.video.height || 1080);
     const anchorMs = Number(q.at) || Date.now();
     const layerParam = String(q.layer ?? "all");
 
@@ -153,6 +151,9 @@ export function registerGraphicsRoutes(app: FastifyInstance, store: ConfigStore,
     const byName = String(q.c ?? "").trim().toLowerCase();
     const metas = store.channelMetas();
     const meta = (byName && metas.find((c) => c.name.toLowerCase() === byName)) || metas.find((c) => c.number === ch);
+    const size = store.configFor(meta?.name).video;
+    const width = Math.max(16, Number(q.w) || size.width || 1920);
+    const height = Math.max(16, Number(q.h) || size.height || 1080);
     const tvgId = meta?.tvgId || meta?.name || ch;
     const xmltvPath = join(absUnder(cfg.runtimeDir), "xmltv", `${tvgId}.xml`);
     const rows = await upcoming(xmltvPath, app_.tz, anchorMs, count);

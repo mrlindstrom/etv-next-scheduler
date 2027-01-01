@@ -62,6 +62,58 @@ export function animLengths(layers: Geo[]): { inMs: number; outMs: number } {
 }
 export const isAnimated = (layers: Geo[]) => layers.some((l) => (l.anim?.in && l.anim.in.type !== "none") || (l.anim?.out && l.anim.out.type !== "none"));
 
+// ---- canvas shapes -------------------------------------------------------------------
+// The canvas is always 1920 wide; its shape sets the height. No shape = the original
+// 16:9 canvas, whose placement on channels of other shapes stays as it always was
+// (spread down the frame). An overlay with a shape is fitted whole, centred.
+export const SHAPES: { id: string; label: string }[] = [
+  { id: "16:9", label: "16:9 widescreen" }, { id: "4:3", label: "4:3 classic TV" }, { id: "3:2", label: "3:2 (720 × 480)" },
+  { id: "5:4", label: "5:4 (720 × 576)" }, { id: "21:9", label: "21:9 cinema" }, { id: "1:1", label: "1:1 square" }, { id: "9:16", label: "9:16 tall" },
+];
+/** The canvas height of a "W:H" shape (none, or not a shape: 1080). */
+export function shapeHeight(shape: string | undefined): number {
+  const m = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(shape ?? "");
+  const h = m && Number(m[1]) > 0 ? (AW * Number(m[2])) / Number(m[1]) : AH;
+  return h >= 200 && h <= 8000 ? h : AH;
+}
+/** The shape of a picture size: a named one when it's within 1%, else its own "W:H". */
+export function shapeOf(w: number, h: number): string {
+  if (!(w > 0 && h > 0)) return "16:9";
+  return SHAPES.find((s) => Math.abs((shapeHeight(s.id) * w) / (AW * h) - 1) < 0.01)?.id ?? `${w}:${h}`;
+}
+/** Layers scaled by `k`, then moved: boxes, text and line sizes together. */
+export function scaleLayers<T extends { type: string; x: number; y: number; w: number; h: number }>(layers: T[], k: number, dx: number, dy: number): T[] {
+  return layers.map((l) => {
+    const o = { ...l, x: l.x * k + dx, y: l.y * k + dy, w: l.w * k, h: l.h * k } as Record<string, unknown>;
+    if (k !== 1) {
+      if (l.type === "text") o.size = (Number(o.size) || 48) * k;
+      for (const f of ["radius", "borderWidth", "outlineWidth", "shadowDistance"]) if (o[f] != null && o[f] !== "") o[f] = Number(o[f]) * k;
+    }
+    return o as unknown as T;
+  });
+}
+/** An overlay with a canvas shape, as it goes on a `w` x `h` output: whole, centred and
+ *  undistorted. `canvasH` marks it as laid out on the output's own shape. */
+export function fitToOutput<T extends { shape?: string; canvasH?: number; anchor?: unknown; layers: any[] }>(o: T, w: number, h: number): T {
+  if (!o.shape || o.shape === "16:9" || o.anchor || o.canvasH) return o;
+  const own = shapeHeight(o.shape);
+  let to = (AW * h) / w;
+  if (Math.abs(to / own - 1) < 0.01) to = own; // the same shape: exactly as designed
+  const k = Math.min(1, to / own);
+  return { ...o, canvasH: to, layers: k === 1 && to === own ? o.layers : scaleLayers(o.layers, k, (AW * (1 - k)) / 2, (to - own * k) / 2) };
+}
+/** Layers moved to a canvas of another shape in the designer. From 16:9 they land where
+ *  the overlay already airs on a channel of the new shape. */
+export function reshapeLayers<T extends { type: string; x: number; y: number; w: number; h: number }>(layers: T[], from: string | undefined, to: string | undefined): T[] {
+  const a = shapeHeight(from), b = shapeHeight(to);
+  if (!layers.length || Math.abs(a - b) < 1) return layers;
+  const top = Math.min(...layers.map((l) => l.y)), bottom = Math.max(...layers.map((l) => l.y + l.h)), tall = bottom - top;
+  if (tall > b) { const k = b / a; return scaleLayers(layers, k, (AW * (1 - k)) / 2, 0).map(rounded); }
+  const y = Math.max(Math.min(0, top), Math.min((top * b) / a, b - tall));
+  return scaleLayers(layers, 1, 0, y - top).map(rounded);
+}
+const rounded = <T extends { x: number; y: number; w: number; h: number }>(l: T): T => ({ ...l, x: Math.round(l.x), y: Math.round(l.y), w: Math.round(l.w), h: Math.round(l.h) });
+
 export interface LayerState {
   opacity: number; dx: number; dy: number; scale: number;
   clip: { x: number; y: number; w: number; h: number } | null; // artboard coordinates

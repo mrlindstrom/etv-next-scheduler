@@ -7,7 +7,7 @@ export interface UpdateStatus { binDir: string; checkedAt: number | null; checkE
 export interface NextRunnerStatus { enabled: boolean; phase: "stopped" | "waiting" | "starting" | "running" | "crashed"; detail: string; problem: string | null; pid: number | null; uptimeSec: number; port: number; stale: boolean; hasPlayouts: boolean; binaryFound: boolean; binaryPath: string; version: string | null; versionWarning: string | null; restarts: number; lastExit: { code: number | null; signal: string | null; at: number } | null; log: string[]; }
 export interface SchedulerStatus { enabled: boolean; intervalMin?: number; thresholdHours?: number; running?: boolean; lastTick?: string | null; nextTickAt?: string | null; log?: string[]; }
 export interface VerifyResult { ok: boolean; problems?: string[]; error?: string; path?: string; stats?: { mediaItems: number; episodes: number; shows: number; chapters: number }; }
-export interface ChannelMeta { name: string; number: string; tvgId: string; logo: string; logoGenerated: boolean; group: string; enabled: boolean; sort: number; audioLang: string; subtitles: string; upNextTheme: string; upNextAudio: string; upNextText: string; encoding: string; scaling?: string; fallbackImage: string; overlays: string[]; eas?: boolean; }
+export interface ChannelMeta { name: string; number: string; tvgId: string; logo: string; logoGenerated: boolean; group: string; enabled: boolean; sort: number; audioLang: string; subtitles: string; upNextTheme: string; upNextAudio: string; upNextText: string; encoding: string; scaling?: string; fallbackImage: string; overlays: string[]; profile?: string; eas?: boolean; }
 export type ContentFix = "refresh-metadata" | "scan-source" | "import-library" | "enable-library" | null;
 export interface ContentCheck { items: number; airsNothing: boolean; problems: { role: string; what: string; reason: string; fix: ContentFix }[]; }
 export interface LegacyChannelPlan { key: string; playoutId: number; channelId: number; number: string; name: string; kind: "classic" | "block" | "yaml" | "other"; schedule: string | null; file: string | null; status: "new" | "exists" | "unsupported"; config: string | null; warnings: string[]; check: ContentCheck | null; caseClash?: string; numberClash?: string; suggestedNumber?: string; logo?: { hash?: string; file?: string; url?: string }; hasLogo?: boolean; watermark?: { row: { Id: number; Name: string }; file?: string }; hasWatermark?: boolean; }
@@ -35,7 +35,7 @@ export type OverlayLocation = "top_left" | "top_center" | "top_right" | "center_
 export interface LegacyElement { kind: "image" | "text" | "motion" | "subtitle" | "script"; yaml: string; file?: string }
 export interface LegacyImported { id: string; name: string; kind: string; file: string; replaced: boolean; warnings: string[] }
 export interface LegacyTest { item: { path: string; name: string; start: string; finish: string }; vars: [string, string][]; yaml: string; layers: Record<string, unknown>[]; problems: string[]; timing: string; preview: string | null; guideFound: boolean; error?: string }
-export interface Overlay { id: string; name: string; layers: OverlayLayer[]; timing: OverlayTiming; motion?: "live" | "rendered"; legacy?: LegacyElement; fadeSeconds?: number; opacity?: number; duringFiller?: boolean; fillerOnly?: boolean; withinContent?: boolean; anchor?: { location: OverlayLocation; hMargin: number; vMargin: number; widthPercent?: number }; season?: OverlaySeason; category?: string; description?: string; updatedAt?: string }
+export interface Overlay { id: string; name: string; layers: OverlayLayer[]; /** canvas shape ("4:3"); unset = 16:9 */ shape?: string; timing: OverlayTiming; motion?: "live" | "rendered"; legacy?: LegacyElement; fadeSeconds?: number; opacity?: number; duringFiller?: boolean; fillerOnly?: boolean; withinContent?: boolean; anchor?: { location: OverlayLocation; hMargin: number; vMargin: number; widthPercent?: number }; season?: OverlaySeason; category?: string; description?: string; updatedAt?: string }
 export interface OverlaySeason { holiday?: string; before?: number; after?: number; from?: string; to?: string; days?: number[]; months?: number[] }
 export interface OverlayMoment { file: string; itemId: string; itemStart: number; at: number; overlay: string; path: string; filler: boolean }
 export interface OverlayField { key: string; label: string; sample: string; slot?: number }
@@ -84,7 +84,10 @@ export interface SchedulingModuleInfo { id: string; label: string; description: 
 export interface ChannelDoc { name: string; config: string; yaml: string; mode: string; editor: "yaml" | "form" | "pods" | "grid"; schema: SchemaField[] | null; summary: any; }
 export interface DayGroup { id: string; label: string; days: string[]; holiday?: string; dateFrom?: string; dateTo?: string; slots: string[]; }
 export interface PodScheduleConfig { pods: Pod[]; groups: DayGroup[]; }
+/** Video & audio settings some channels use instead of the default (Streaming → Video & audio). */
+export interface StreamProfile { id: string; name: string; video: Partial<NextConfig["video"]>; audio: Partial<NextConfig["audio"]> }
 export interface NextConfig {
+  profiles: StreamProfile[];
   runtimeDir: string; outputFolder: string; bindAddress: string; port: number; publicUrl: string; ffmpegPath: string; ffprobePath: string;
   /** shown when a channel has nothing to play: "black" | "standby" | an image path (channels can override) */
   fallbackImage: string;

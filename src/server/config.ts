@@ -58,8 +58,14 @@ export interface ChannelMeta {
   scaling: string;      // a picture of another shape: "" (Streaming default) | "scale_and_pad" | "crop" | "stretch"
   fallbackImage: string; // shown when there's nothing to play: "" (Streaming default) | "black" | "standby" | an image path
   overlays: string[];    // overlay ids drawn over every programme (watermark / bug, straps…)
+  profile: string;       // the streaming profile it airs with (NextConfig.profiles id); "" = the default settings
   eas: boolean;          // emergency alerts are shown on this channel (when alerts are on)
 }
+
+/** A named set of video & audio settings some channels use instead of the default, like
+ *  legacy's FFmpeg profiles. What it leaves out (hardware acceleration, unless it picks
+ *  its own; which GPU) follows the default. */
+export interface StreamProfile { id: string; name: string; video: Partial<NextConfig["video"]>; audio: Partial<NextConfig["audio"]> }
 
 /** ErsatzTV next streaming settings, written into lineup.json + config.json. */
 export interface NextConfig {
@@ -88,6 +94,8 @@ export interface NextConfig {
     // name part, an AMF adapter index, a VAAPI render node + driver + HEVC low-power mode
     vulkanDevice: string; amfDevice: string; vaapiDevice: string; vaapiDriver: string; vaapiLowPower: string };
   audio: { codec: string; bitrateKbps: number; bufferKbps: number; channels: number; sampleRateHz: number; normalizeLoudness: boolean };
+  // the video & audio above are the default; channels can use one of these instead
+  profiles: StreamProfile[];
   // Live "coming up next" graphics-canvas card inserted at the end of each break.
   // Served by this server's /graphics/upnext endpoint (must be running during
   // playback). `fontFile` is the TTF ffmpeg's drawtext uses to render the card.
@@ -120,6 +128,7 @@ export function defaultNextConfig(): NextConfig {
     video: { width: 1920, height: 1080, codec: "h264", bitDepth: 8, bitrateKbps: 2000, bufferKbps: 4000, accel: "", tonemapAlgorithm: "linear", scalingMode: "scale_and_pad",
       deinterlace: false, frameRate: "", scaleFlags: "", vulkanDevice: "", amfDevice: "", vaapiDevice: "", vaapiDriver: "", vaapiLowPower: "" },
     audio: { codec: "aac", bitrateKbps: 192, bufferKbps: 384, channels: 2, sampleRateHz: 48000, normalizeLoudness: true },
+    profiles: [],
     upNext: { enabled: false, count: 3, durationMs: 12000, fontFile: "C:/Windows/Fonts/arialbd.ttf" },
     guide: { enabled: false, number: "100", name: "Guide", group: "", tvgId: "guide", musicFolder: "", columns: 3, scrollSpeed: 60, refreshMin: 30, theme: "classic", promoRotateSec: 30, promoFolder: "", logo: "" },
     hdhr: { enabled: false, port: 5004, tuners: 4, name: "tv-next-scheduler", deviceId: "" },
@@ -128,6 +137,20 @@ export function defaultNextConfig(): NextConfig {
     showFallbackError: false, saveReports: false,
   };
 }
+
+/** The settings a channel airs with: the default, with its profile's on top. */
+export function profileConfig(cfg: NextConfig, profileId?: string | null): NextConfig {
+  const p = profileId ? cfg.profiles.find((x) => x.id === profileId) : undefined;
+  if (!p) return cfg;
+  // a number left blank follows the default
+  const set = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v != null && (typeof v !== "number" || v > 0))) as T;
+  const video = set(p.video), audio = set(p.audio);
+  return { ...cfg,
+    video: { ...cfg.video, ...(video.bitrateKbps ? { bufferKbps: video.bitrateKbps * 2 } : {}), ...video },
+    audio: { ...cfg.audio, ...(audio.bitrateKbps ? { bufferKbps: audio.bitrateKbps * 2 } : {}), ...audio } };
+}
+const cleanProfiles = (v: unknown): StreamProfile[] => (Array.isArray(v) ? v : []).filter((p) => p && typeof p.id === "string" && p.id)
+  .map((p) => ({ id: p.id, name: String(p.name ?? "").trim() || "Unnamed profile", video: { ...(p.video ?? {}) }, audio: { ...(p.audio ?? {}) } }));
 
 /** How a channel fits a picture of another shape into the output: its own setting, else
  *  the Streaming default. One of next's scaling modes. */
@@ -187,6 +210,7 @@ export class ConfigStore {
     if (!cols.includes("scaling")) this.db.exec(`ALTER TABLE channel_meta ADD COLUMN scaling TEXT DEFAULT ''`);
     if (!cols.includes("fallback_image")) this.db.exec(`ALTER TABLE channel_meta ADD COLUMN fallback_image TEXT DEFAULT ''`);
     if (!cols.includes("overlays")) this.db.exec(`ALTER TABLE channel_meta ADD COLUMN overlays TEXT DEFAULT ''`);
+    if (!cols.includes("profile")) this.db.exec(`ALTER TABLE channel_meta ADD COLUMN profile TEXT DEFAULT ''`);
     if (!cols.includes("eas")) this.db.exec(`ALTER TABLE channel_meta ADD COLUMN eas INTEGER DEFAULT 1`);
   }
 
@@ -288,7 +312,7 @@ export class ConfigStore {
   // --- channel registry (metadata for the ErsatzTV next lineup) --------------
   channelMetas(): ChannelMeta[] {
     return (this.db.prepare(`SELECT * FROM channel_meta ORDER BY sort, number, name`).all() as any[])
-      .map((r) => ({ name: r.name, number: r.number ?? "", tvgId: r.tvg_id ?? "", logo: r.logo ?? "", logoGenerated: !!r.logo_generated, group: r.group ?? "", enabled: !!r.enabled, sort: r.sort ?? 0, audioLang: r.audio_lang ?? "", subtitles: r.subtitles || "off", upNextTheme: r.up_next_theme ?? "splat", upNextAudio: r.up_next_audio ?? "", upNextText: r.up_next_text ?? "image", encoding: r.encoding ?? "", scaling: r.scaling ?? "", fallbackImage: r.fallback_image ?? "", overlays: parseList(r.overlays), eas: r.eas !== 0 }));
+      .map((r) => ({ name: r.name, number: r.number ?? "", tvgId: r.tvg_id ?? "", logo: r.logo ?? "", logoGenerated: !!r.logo_generated, group: r.group ?? "", enabled: !!r.enabled, sort: r.sort ?? 0, audioLang: r.audio_lang ?? "", subtitles: r.subtitles || "off", upNextTheme: r.up_next_theme ?? "splat", upNextAudio: r.up_next_audio ?? "", upNextText: r.up_next_text ?? "image", encoding: r.encoding ?? "", scaling: r.scaling ?? "", fallbackImage: r.fallback_image ?? "", overlays: parseList(r.overlays), profile: r.profile ?? "", eas: r.eas !== 0 }));
   }
   channelMeta(name: string): ChannelMeta | undefined {
     return this.channelMetas().find((c) => c.name === name);
@@ -309,7 +333,7 @@ export class ConfigStore {
     const prev = this.channelMeta(name)!;
     if (patch.logo !== undefined && patch.logo !== prev.logo) patch = { ...patch, logoGenerated: !!patch.logoGenerated };
     else { const { logoGenerated: _ignored, ...rest } = patch; patch = rest; }
-    const cols: Record<string, string> = { number: "number", tvgId: "tvg_id", logo: "logo", logoGenerated: "logo_generated", group: '"group"', enabled: "enabled", sort: "sort", audioLang: "audio_lang", subtitles: "subtitles", upNextTheme: "up_next_theme", upNextAudio: "up_next_audio", upNextText: "up_next_text", encoding: "encoding", scaling: "scaling", fallbackImage: "fallback_image", overlays: "overlays", eas: "eas" };
+    const cols: Record<string, string> = { number: "number", tvgId: "tvg_id", logo: "logo", logoGenerated: "logo_generated", group: '"group"', enabled: "enabled", sort: "sort", audioLang: "audio_lang", subtitles: "subtitles", upNextTheme: "up_next_theme", upNextAudio: "up_next_audio", upNextText: "up_next_text", encoding: "encoding", scaling: "scaling", fallbackImage: "fallback_image", overlays: "overlays", profile: "profile", eas: "eas" };
     for (const [k, col] of Object.entries(cols)) {
       let v = (patch as any)[k];
       if (v === undefined) continue;
@@ -339,6 +363,10 @@ export class ConfigStore {
   }
 
   // --- ErsatzTV next streaming config (JSON blob in settings) ----------------
+  /** The streaming settings this channel airs with (its profile, else the default). */
+  configFor(channel: string | undefined): NextConfig {
+    return profileConfig(this.getNextConfig(), channel ? this.channelMeta(channel)?.profile : "");
+  }
   getNextConfig(): NextConfig {
     const row = this.db.prepare(`SELECT value FROM settings WHERE key='nextConfig'`).get() as any;
     const stored = row ? JSON.parse(row.value) : {};
@@ -349,7 +377,8 @@ export class ConfigStore {
       guide: { ...defaultNextConfig().guide, ...(stored.guide ?? {}) },
       hdhr: { ...defaultNextConfig().hdhr, ...(stored.hdhr ?? {}) },
       session: { ...defaultNextConfig().session, ...(stored.session ?? {}) },
-      cache: { ...defaultNextConfig().cache, ...(stored.cache ?? {}) } };
+      cache: { ...defaultNextConfig().cache, ...(stored.cache ?? {}) },
+      profiles: cleanProfiles(stored.profiles) };
     // ErsatzTV next names NVIDIA accel "cuda"; heal an earlier "nvenc" value.
     if (merged.video.accel === "nvenc") merged.video.accel = "cuda";
     return merged;
@@ -362,10 +391,14 @@ export class ConfigStore {
       guide: { ...this.getNextConfig().guide, ...((patch as any).guide ?? {}) },
       hdhr: { ...this.getNextConfig().hdhr, ...((patch as any).hdhr ?? {}) },
       session: { ...this.getNextConfig().session, ...((patch as any).session ?? {}) },
-      cache: { ...this.getNextConfig().cache, ...((patch as any).cache ?? {}) } };
+      cache: { ...this.getNextConfig().cache, ...((patch as any).cache ?? {}) },
+      profiles: cleanProfiles(patch.profiles ?? this.getNextConfig().profiles) };
     // the device id is made by the server; a settings page saved before it existed mustn't blank it
     if (!merged.hdhr.deviceId) merged.hdhr.deviceId = this.getNextConfig().hdhr.deviceId;
     this.db.prepare(`INSERT INTO settings(key,value) VALUES('nextConfig',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(JSON.stringify(merged));
+    // channels on a profile that was deleted go back to the default
+    const ids = new Set(merged.profiles.map((p) => p.id));
+    for (const m of this.channelMetas()) if (m.profile && !ids.has(m.profile)) this.upsertChannelMeta(m.name, { profile: "" });
     return merged;
   }
 

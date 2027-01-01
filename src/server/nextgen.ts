@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import type { ConfigStore, NextConfig, ChannelMeta } from "./config.js";
-import { scalingFor } from "./config.js";
+import { profileConfig, scalingFor } from "./config.js";
 import type { UpNextOptions } from "../engine.js";
 import type { PlayoutItem, Playout } from "../model.js";
 import { PLAYOUT_VERSION } from "../model.js";
@@ -36,7 +36,7 @@ export function cardAudioPath(raw: string | undefined): string {
  *  art is served by THIS scheduler server (main.ts PORT, default 8730).
  *  `preview` (the card tester) skips the on/off checks and can swap the theme. */
 export async function upNextOptionsFor(store: ConfigStore, channelName: string, root: string, preview?: { theme?: string }): Promise<UpNextOptions | undefined> {
-  const cfg = store.getNextConfig();
+  const cfg = store.configFor(channelName);
   const un = cfg.upNext;
   if (!un?.enabled && !preview) return undefined;
   const meta = store.channelMeta(channelName);
@@ -116,9 +116,11 @@ const NEWER_SETTINGS: { minor: number; next: string; label: string; on: (c: Next
 
 /** The settings in use that the installed ErsatzTV next can't read (they're left out of
  *  the channel configs), e.g. "Vulkan GPU (needs ErsatzTV next 0.2.10 or newer)". */
-export function unsupportedSettings(cfg: NextConfig, maxMinor: number | null): string[] {
+export function unsupportedSettings(cfg: NextConfig, maxMinor: number | null, metas: Pick<ChannelMeta, "enabled" | "profile">[] = []): string[] {
   if (maxMinor == null) return [];
-  return NEWER_SETTINGS.filter((x) => x.minor > maxMinor && x.on(cfg)).map((x) => `${x.label} (needs ErsatzTV next ${x.next} or newer)`);
+  // the default's, and those of every profile a channel uses
+  const used = [cfg, ...new Set(metas.filter((m) => m.enabled && m.profile).map((m) => m.profile))].map((p) => (typeof p === "string" ? profileConfig(cfg, p) : p));
+  return NEWER_SETTINGS.filter((x) => x.minor > maxMinor && used.some((c) => x.on(c))).map((x) => `${x.label} (needs ErsatzTV next ${x.next} or newer)`);
 }
 
 const EXE = process.platform === "win32" ? ".exe" : "";
@@ -231,6 +233,23 @@ export interface ApplyResult { lineup: string; channels: { name: string; config:
   /** settings left out because the installed ErsatzTV next can't read them */
   unsupported: string[]; }
 
+/** The settings a channel airs with. A time-shift channel plays another channel's
+ *  finished playout, whose graphics are drawn at that channel's size, so it follows
+ *  that channel's profile. */
+export async function streamConfigFor(store: ConfigStore, root: string, name: string): Promise<NextConfig> {
+  const { channelFile } = await import("../scheduling/registry.js");
+  const { timeshiftSource } = await import("../index.js");
+  const dir = abs(root, store.get().channelsDir), seen = new Set<string>();
+  while (!seen.has(name)) {
+    seen.add(name);
+    const f = await channelFile(dir, name);
+    const src = f?.module.id === "timeshift" ? await timeshiftSource(f.path) : "";
+    if (!src) break;
+    name = src;
+  }
+  return store.configFor(name);
+}
+
 /** Write lineup.json + per-channel config.json for all enabled channels. */
 export async function generateNext(store: ConfigStore, root: string): Promise<ApplyResult> {
   const cfg = store.getNextConfig();
@@ -299,9 +318,10 @@ export async function generateNext(store: ConfigStore, root: string): Promise<Ap
   for (const m of metas) {
     const p = join(channelsDir, `${m.name}.config.json`);
     let image: string | undefined;
-    try { image = await fallbackImageFor(m, cfg, root, logosDir, fallbackDir); } catch { /* black */ }
+    const own = moduleOf.get(m.name) === "timeshift" ? await streamConfigFor(store, root, m.name) : profileConfig(cfg, m.profile);
+    try { image = await fallbackImageFor(m, own, root, logosDir, fallbackDir); } catch { /* black */ }
     if (image) cards.add(image);
-    await writeFile(p, JSON.stringify(channelConfigJson(m.name, cfg, passesThrough(m, moduleOf.get(m.name)), image, scalingFor(cfg, m), { root, maxMinor }), null, 2), "utf8");
+    await writeFile(p, JSON.stringify(channelConfigJson(m.name, own, passesThrough(m, moduleOf.get(m.name)), image, scalingFor(own, m), { root, maxMinor }), null, 2), "utf8");
     written.push({ name: m.name, config: p });
   }
   pruneFallbackDir(fallbackDir, cards);
@@ -326,7 +346,7 @@ export async function generateNext(store: ConfigStore, root: string): Promise<Ap
     }
   } catch {}
 
-  return { lineup: lineupPath, channels: written, skipped, unsupported: unsupportedSettings(cfg, maxMinor) };
+  return { lineup: lineupPath, channels: written, skipped, unsupported: unsupportedSettings(cfg, maxMinor, metas) };
 }
 
 /** Write the guide channel's playout: repeating `script`-source items (each a

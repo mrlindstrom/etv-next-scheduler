@@ -147,9 +147,10 @@ export function registerLegacyElementRoutes(app: FastifyInstance, store: ConfigS
       : items.find((i) => Date.parse(i.start) <= now && Date.parse(i.finish) > now) ?? items.find((i) => Date.parse(i.start) > now) ?? items[items.length - 1];
     if (!item) { reply.code(400); return { error: match ? `Nothing on ${ch} plays a file whose name contains “${body.match}”.` : `${ch}'s playout is empty.` }; }
     const resolver = (() => { try { return getResolver(libDb()); } catch { return null; } })();
-    const output = { w: nc().video?.width || 1920, h: nc().video?.height || 1080 };
+    const own = store.configFor(ch);
+    const output = { w: own.video?.width || 1920, h: own.video?.height || 1080 };
     // the channel's scaling: crop / stretch fill the frame, so "inside the picture" is all of it
-    const scaling = scalingFor(nc(), meta), fills = scaling !== "scale_and_pad";
+    const scaling = scalingFor(own, meta), fills = scaling !== "scale_and_pad";
     const guide = xmltvGuide(join(runtime, "xmltv", `${meta.tvgId || ch}.xml`));
     const tz = store.get().tz;
     const ctx: LegacyContext = { path: item.source!.path!, startMs: Date.parse(item.start), stopMs: Date.parse(item.finish), tz, guide, output,

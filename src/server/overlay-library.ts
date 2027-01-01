@@ -49,7 +49,7 @@ export function overlayLibrary(store: ConfigStore): Overlay[] {
 /** What a build of this channel needs to draw its overlays. */
 export function overlayOptionsFor(store: ConfigStore, channelName: string, root: string): OverlayBuildOptions {
   const meta = store.channelMeta(channelName);
-  const nc = store.getNextConfig();
+  const nc = store.configFor(channelName);
   const ff = nc.ffmpegPath ? abs(root, nc.ffmpegPath) : join(root, "bin", process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg");
   overlayFontsDir(store, root); // the added fonts, for this build's drawings
   const output = { w: nc.video?.width || 1920, h: nc.video?.height || 1080 };

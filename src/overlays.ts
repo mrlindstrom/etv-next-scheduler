@@ -26,7 +26,7 @@ export { songTitle };
 import type { GuideEntry, ItemLabel } from "./engine.js";
 import { formatClock } from "./upnext-ass.js";
 import { localParts, localWeekday, type Tz } from "./time.js";
-import { layerState, layerStateAt, hasLayerTiming, fadeAt, stateBox, animLengths, isAnimated, drawsLive, asFades, liveFadeMs, layerWindow, FULL, type LayerAnim, type LayerAppear, type LayerState } from "./overlay-anim.js";
+import { fitToOutput, layerState, layerStateAt, hasLayerTiming, fadeAt, stateBox, animLengths, isAnimated, drawsLive, asFades, liveFadeMs, layerWindow, FULL, type LayerAnim, type LayerAppear, type LayerState } from "./overlay-anim.js";
 import { holidayDate } from "./holidays.js";
 import { legacyLayers, legacyRef, type LegacyElement, type LegacyItemData } from "./legacy-graphics.js";
 import { airableVideo, heldVideo, runFfmpeg, type VideoTools } from "./overlay-video.js";
@@ -72,6 +72,10 @@ export interface Overlay {
   id: string;
   name: string;
   layers: OverlayLayer[];
+  /** the canvas it was designed on ("4:3"); unset = the original 16:9 one (see overlay-anim.ts) */
+  shape?: string;
+  /** only while building: laid out on the output's own shape, this tall (fitToOutput) */
+  canvasH?: number;
   timing: OverlayTiming;
   fadeSeconds?: number;       // fade in/out (default 1)
   opacity?: number;           // whole overlay, 0-100 (default 100)
@@ -616,9 +620,10 @@ export function overlayTiming(o: Overlay, startMs: number, endMs: number, prog: 
 const round = (n: number) => Math.round(n * 1000) / 1000;
 const clampPct = (n: number) => Math.min(100, Math.max(0, round(n)));
 /** Artboard box -> next's percentage placement (anchored top-left). */
-function placement(b: Box): Pick<GraphicsLayer, "location" | "horizontal_margin_percent" | "vertical_margin_percent" | "width_percent"> {
-  return { location: "top_left", horizontal_margin_percent: clampPct((b.x / ARTBOARD.w) * 100), vertical_margin_percent: clampPct((b.y / ARTBOARD.h) * 100), width_percent: clampPct((b.w / ARTBOARD.w) * 100) };
+function placement(b: Box, artH = ARTBOARD.h): Pick<GraphicsLayer, "location" | "horizontal_margin_percent" | "vertical_margin_percent" | "width_percent"> {
+  return { location: "top_left", horizontal_margin_percent: clampPct((b.x / ARTBOARD.w) * 100), vertical_margin_percent: clampPct((b.y / artH) * 100), width_percent: clampPct((b.w / ARTBOARD.w) * 100) };
 }
+const artHeight = (o: Overlay) => o.canvasH ?? ARTBOARD.h;
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 /** A YAML `graphics_on: <image path>` that isn't a library overlay: the old
@@ -823,12 +828,13 @@ function liveLayers(o: Overlay, v: OverlayVars, base: PeriodicTiming, opts: Over
     // full-frame PNG would be shifted (off-screen on a pillarboxed show), not scaled.
     // Draw just the layers' box instead and place that.
     const box = o.withinContent ? stillBox(run.idx.map((i) => o.layers[i])) : null;
-    const pw = box ? Math.max(2, Math.round((box.w * W) / ARTBOARD.w)) : W, ph = box ? Math.max(2, Math.round((box.h * H) / ARTBOARD.h)) : H;
+    const pw = box ? Math.max(2, Math.round((box.w * W) / ARTBOARD.w)) : W, ph = box ? Math.max(2, Math.round((box.h * H) / artHeight(o))) : H;
     const q = new URLSearchParams({ o: o.liveId ?? o.id, l: run.idx.join(","), w: String(pw), h: String(ph),
       ...(box ? { b: [box.x, box.y, box.w, box.h].join(",") } : {}),
+      ...(o.canvasH ? { s: `${W}x${H}` } : {}), // the output it's fitted to
       ...(opts.channelName ? { c: opts.channelName } : {}),
       d: Buffer.from(JSON.stringify(usedVars(run.idx.map((i) => o.layers[i]), v))).toString("base64url") });
-    out.push({ kind: "media", location: "top_left", ...(box ? placement(box) : {}),
+    out.push({ kind: "media", location: "top_left", ...(box ? placement(box, artHeight(o)) : {}),
       source: { source_type: "http", uri: `${opts.liveBase!.replace(/\/+$/, "")}/graphics/overlay.png?${q}`, reconnect: true,
         probe_hint: { format_name: "png_pipe", video: [{ stream_index: 0, codec: "png", width: pw, height: ph, pix_fmt: "rgba" }] } },
       timing: run.timing, ...common } as GraphicsLayer);
@@ -841,7 +847,7 @@ function liveLayers(o: Overlay, v: OverlayVars, base: PeriodicTiming, opts: Over
       flush();
       const want = resolveSrc(l.src, v);
       const p = assetPath(want, opts.assetsDir, opts.channelLogo, "video") || assetPath(resolveSrc(l.fallback, v), opts.assetsDir, opts.channelLogo, "video");
-      if (p && existsSync(p)) out.push({ source: { source_type: "local", path: p }, ...placement(l), kind: "media", timing: t, ...common, ...fileOpacity(o, l.opacity) } as GraphicsLayer);
+      if (p && existsSync(p)) out.push({ source: { source_type: "local", path: p }, ...placement(l, artHeight(o)), kind: "media", timing: t, ...common, ...fileOpacity(o, l.opacity) } as GraphicsLayer);
       return;
     }
     const key = JSON.stringify(t);
@@ -862,8 +868,8 @@ const stateKey = (states: LayerState[]) => JSON.stringify(states.map((st) => [st
  *  and go: "always on" has no appearance to time them in). Built as one clip. */
 export const isTimed = (o: Overlay) => (o.timing?.mode ?? "always") !== "always" && hasLayerTiming(o.layers);
 
-/** Whether the output has the artboard's shape (16:9). */
-const isWide = (out: { w: number; h: number }) => Math.abs(out.h - (out.w * ARTBOARD.h) / ARTBOARD.w) < 2;
+/** Whether the output has the canvas's shape. */
+const sameShape = (out: { w: number; h: number }, artH: number) => Math.abs(out.h - (out.w * artH) / ARTBOARD.w) < 2;
 
 /** The overlay's transition clip for these template values (cached by content):
  *  the file, and where it sits in output pixels. */
@@ -875,7 +881,7 @@ async function animatedClip(o: Overlay, v: OverlayVars, readAsset: (src: string,
   // still sits: down a taller frame, inside a pillar/letterboxed picture
   const sx = out.w / ARTBOARD.w, sy = sx;
   const dX = shift.x / sx, dY = shift.y / sy;
-  const wide = isWide(out);
+  const wide = !o.canvasH && sameShape(out, ARTBOARD.h);
   const screen = wide ? undefined : { top: -dY, bottom: out.h / sy - dY };
   const { inMs, outMs } = transitions(o);
   const showMs = Math.max(1, num(t.showSeconds, 10)) * 1000;
@@ -1033,7 +1039,8 @@ export async function applyOverlays(
   if (!refs.size && !byMedia.size) return out;
   await resvg();
   const lib = new Map<string, Overlay>();
-  for (const o of opts.library) { lib.set(o.id, o); if (!lib.has(o.name.toLowerCase())) lib.set(o.name.toLowerCase(), o); }
+  const W0 = opts.output?.w ?? ARTBOARD.w, H0 = opts.output?.h ?? ARTBOARD.h;
+  for (const saved of opts.library) { const o = saved.legacy ? saved : fitToOutput(saved, W0, H0); lib.set(o.id, o); if (!lib.has(o.name.toLowerCase())) lib.set(o.name.toLowerCase(), o); }
   // legacy elements also answer to the file name legacy used ("image/cn_city.yml")
   for (const o of opts.library) if (o.legacy?.file) { const k = `legacy:${legacyRef(o.legacy.file)}`; if (!lib.has(k)) lib.set(k, o); }
   const find = (ref: string): Overlay | null => lib.get(ref) ?? lib.get(ref.toLowerCase()) ?? lib.get(`legacy:${legacyRef(ref)}`)
@@ -1159,8 +1166,8 @@ export async function applyOverlays(
   const clipShift = async (o: Overlay, v: OverlayVars, path: string | undefined): Promise<{ x: number; y: number }> => {
     const p = o.withinContent ? await pictureShift(o, v, path) : { x: 0, y: 0 };
     const { w, h } = opts.output!;
-    const b = isWide({ w, h }) ? null : await heldBox(o, v);
-    return b ? { x: p.x, y: p.y + Math.round(b.y * (h / ARTBOARD.h - w / ARTBOARD.w)) } : p;
+    const b = sameShape({ w, h }, artHeight(o)) ? null : await heldBox(o, v);
+    return b ? { x: p.x, y: p.y + Math.round(b.y * (h / artHeight(o) - w / ARTBOARD.w)) } : p;
   };
   // where an animated overlay's held still goes: a lone picture plays from its own file,
   // so its place is the part of its box it covers, as the clip draws it
@@ -1179,7 +1186,7 @@ export async function applyOverlays(
     if (Math.abs(cw - W) < 2 && Math.abs(ch - H) < 2) return { x: 0, y: 0 };
     const b = await heldBox(o, v);
     if (!b) return { x: 0, y: 0 };
-    return { x: Math.round((W - cw) / 2 + (b.x * (cw - W)) / ARTBOARD.w), y: Math.round((H - ch) / 2 + (b.y * (ch - H)) / ARTBOARD.h) };
+    return { x: Math.round((W - cw) / 2 + (b.x * (cw - W)) / ARTBOARD.w), y: Math.round((H - ch) / 2 + (b.y * (ch - H)) / artHeight(o)) };
   };
 
   // videos as next can air them: a copy that keeps a WebM's transparency, and one that
@@ -1258,7 +1265,7 @@ export async function applyOverlays(
         const p = assetPath(want, opts.assetsDir, opts.channelLogo, "video") || assetPath(resolveSrc(l.fallback, vars), opts.assetsDir, opts.channelLogo, "video");
         if (!p && want.startsWith(MATCH_PREFIX)) { if (want.length > MATCH_PREFIX.length) unmatched.add(want.slice(MATCH_PREFIX.length)); continue; }
         if (!existsSync(p)) { out.problems.push(`video ${l.src} isn't on this machine`); continue; }
-        layers.push({ source: { source_type: "local", path: p }, ...placement(l), ...common, ...fileOpacity(o, l.opacity) } as GraphicsLayer);
+        layers.push({ source: { source_type: "local", path: p }, ...placement(l, artHeight(o)), ...common, ...fileOpacity(o, l.opacity) } as GraphicsLayer);
       }
     };
     for (const ref of [...new Set(ids)]) {
@@ -1317,7 +1324,7 @@ export async function applyOverlays(
           out.canvas = true;
           note(item.id, o.id, Math.max(0, plan.offset));
           const st = plan.hold ? await still(o, vars) : null;
-          if (st && plan.hold) layers.push({ source: { source_type: "local", path: st.file }, ...placement((await heldBox(o, vars)) ?? st.box), kind: "media",
+          if (st && plan.hold) layers.push({ source: { source_type: "local", path: st.file }, ...placement((await heldBox(o, vars)) ?? st.box, artHeight(o)), kind: "media",
             ...fileOpacity(o, st.layerOpacity),
             ...(o.withinContent ? { within_source_content: true } : {}), timing: plan.hold } as GraphicsLayer);
           // "always": the exit transition at the item's end, from its own clip lined up the same way
@@ -1343,7 +1350,7 @@ export async function applyOverlays(
       if (st) {
         const place = o.anchor && o.layers.length === 1
           ? { location: o.anchor.location, horizontal_margin_percent: o.anchor.hMargin, vertical_margin_percent: o.anchor.vMargin, ...(o.anchor.widthPercent ? { width_percent: o.anchor.widthPercent } : {}) }
-          : placement(st.box);
+          : placement(st.box, artHeight(o));
         layers.push({ source: { source_type: "local", path: st.file }, ...place, ...common, ...fileOpacity(o, st.layerOpacity) } as GraphicsLayer);
       }
       addVideos(o, vars, common);

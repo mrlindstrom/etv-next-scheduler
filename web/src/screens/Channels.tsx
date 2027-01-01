@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, logoSrc, type ChannelSummary, type ChannelMeta, type SchemaField, type SchedulingModuleInfo, type RemoteProbe } from "../api.js";
+import { api, logoSrc, type ChannelSummary, type ChannelMeta, type StreamProfile, type SchemaField, type SchedulingModuleInfo, type RemoteProbe } from "../api.js";
 import { SchemaForm } from "../SchemaForm.js";
 import { FallbackPicker } from "../FallbackPicker.js";
 import { PodScheduler } from "./PodScheduler.js";
@@ -89,6 +89,7 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
     setNeedsPublish(true);
     flash(`Renamed to ${r.name} ✓${r.timeshiftUpdated?.length ? ` (also updated ${r.timeshiftUpdated.join(", ")})` : ""}`);
   };
+  const [profiles, setProfiles] = useState<StreamProfile[]>([]);
   const [upNextThemes, setUpNextThemes] = useState<{ id: string; label: string }[]>([]);
 
   const [sortBy, setSortBy] = useState<ChannelSort>(readSort);
@@ -110,6 +111,7 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
     refresh();
     api.schedulingModules().then(setModules).catch(() => {});
     api.upNextThemes().then(setUpNextThemes).catch(() => {});
+    api.getNextConfig().then((c) => setProfiles(c.profiles ?? [])).catch(() => {});
   }, []);
 
   const open = async (name: string, fresh?: ChannelSummary[]) => {
@@ -436,6 +438,19 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
                   {" "}Subtitles are burned into the picture. Save, then rebuild the channel for it to take effect.
                 </p>
                 <div className="row">
+                  <label>Streaming profile
+                    <select value={selMode === "timeshift" ? "" : meta.profile ?? ""} disabled={selMode === "timeshift"} onChange={(e) => updMetaVal("profile")(e.target.value)}>
+                      <option value="">{selMode === "timeshift" ? "Same as the channel it copies" : "Default (the Streaming page's settings)"}</option>
+                      {selMode !== "timeshift" && profiles.map((p) => <option key={p.id} value={p.id}>{p.name}{p.video.width && p.video.height ? ` (${p.video.width} × ${p.video.height})` : ""}</option>)}
+                    </select>
+                  </label>
+                  <button style={{ alignSelf: "end" }} onClick={() => navigate("streaming")}>{profiles.length ? "Edit profiles →" : "Add a profile →"}</button>
+                </div>
+                <p className="muted" style={{ fontSize: 12, margin: "2px 0 6px" }}>
+                  A profile gives a channel its own picture size, bitrate, codec and sound, e.g. 640 × 480 for a retro channel. Profiles are made on the Streaming page, under Video &amp; audio.
+                  {" "}After changing this: save, publish the lineup, and rebuild the channel, so its overlays and up-next cards are drawn at the new size.
+                </p>
+                <div className="row">
                   <label>Encoding
                     <select value={meta.encoding ?? ""} onChange={(e) => updMetaVal("encoding")(e.target.value)}>
                       <option value="">Default ({selMode === "remote" ? "pass through when possible" : "always re-encode"})</option>
@@ -455,7 +470,7 @@ export function Channels({ onNavigate }: { onNavigate?: (tab: string) => void } 
                 <p className="muted" style={{ fontSize: 12, margin: "2px 0 6px" }}>
                   {meta.encoding === "copy" || (meta.encoding !== "transcode" && selMode === "remote")
                     ? "Video and audio that ErsatzTV next can use as they are (H.264 or HEVC, with AAC, AC-3 or MP3) go out untouched, which saves most of the CPU. They keep their own resolution, so mixed sources can look uneven, and some players stutter when the format changes between items. Everything else, including up-next cards and anything with subtitles, is re-encoded. Loudness normalization is off for this channel, since ErsatzTV next can't level audio it passes through."
-                    : "Everything is re-encoded to the Video & audio settings on the Streaming page, so every item looks the same."}
+                    : "Everything is re-encoded to the channel's streaming profile (or the Streaming page's default settings), so every item looks the same."}
                   {" "}Other shapes: a video that isn't the channel's shape (a widescreen show on a 4:3 channel, or a 4:3 cartoon on a 16:9 one) is fitted with black bars, filled by cutting off its edges, or stretched, like legacy's scaling behavior. With fill or stretch, overlays kept inside the picture use the whole frame.
                   {" "}Save, then restart ErsatzTV next on the Streaming page for it to take effect (and rebuild the channel if it has overlays).
                 </p>

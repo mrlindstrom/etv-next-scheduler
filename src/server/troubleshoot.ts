@@ -22,7 +22,7 @@ import { cpus, totalmem, release, platform, arch } from "node:os";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { scalingFor, type ConfigStore, type NextConfig } from "./config.js";
 import type { NextRunner } from "./next-runner.js";
-import { channelConfigJson, upNextOptionsFor, writeGuideConfig, guideSource, GUIDE_CLI, supportedConfigMinor } from "./nextgen.js";
+import { channelConfigJson, streamConfigFor, upNextOptionsFor, writeGuideConfig, guideSource, GUIDE_CLI, supportedConfigMinor } from "./nextgen.js";
 import { upcoming } from "./graphics.js";
 import { loadTheme } from "./upnext-themes.js";
 import { itemDetail } from "./library-browse.js";
@@ -406,7 +406,8 @@ export function registerTroubleshootRoutes(app: FastifyInstance, ctx: { store: C
   }
 
   async function startTest(req: TestRequest): Promise<TestRun> {
-    const cfg = nc();
+    // as the channel airs: its own profile
+    const cfg = req.channel && req.kind !== "guide" ? await streamConfigFor(store, root, String(req.channel)) : nc();
     if (!existsSync(nextBinary())) throw new Error(`ErsatzTV next wasn't found at ${nextBinary()}. Set its path on the Streaming page.`);
     const tz = store.get().tz;
     const accel = !req.accel || req.accel === "default" ? cfg.video.accel ?? "" : req.accel === "none" ? "" : req.accel;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { compareChannelNumbers } from "../channelNumbers.js";
 import { FallbackPicker } from "../FallbackPicker.js";
 import { navigate } from "../nav.js";
-import { api, logoSrc, type NextConfig, type ChannelSummary, type ApplyResult, type NextDevices, type NextRunnerStatus, type UpdateStatus, type HdhrStatus, type HdhrTest } from "../api.js";
+import { api, logoSrc, type NextConfig, type StreamProfile, type ChannelSummary, type ApplyResult, type NextDevices, type NextRunnerStatus, type UpdateStatus, type HdhrStatus, type HdhrTest } from "../api.js";
 
 const PHASE_COLOR: Record<string, string> = { running: "#22c55e", waiting: "#f59e0b", starting: "#f59e0b", crashed: "#ef4444", stopped: "#64748b" };
 const compareChannelNumbersOf = (a: ChannelSummary, b: ChannelSummary) => compareChannelNumbers(a.meta?.number ?? "", b.meta?.number ?? "");
@@ -150,9 +150,20 @@ function GpuPicker({ video, setV }: { video: NextConfig["video"]; setV: (p: Part
   );
 }
 
+// what a new profile can start from (sizes and rates; the rest is copied from the default)
+const STARTERS: { id: string; label: string; name: string; video: Partial<NextConfig["video"]> }[] = [
+  { id: "copy", label: "Copy of the default", name: "New profile", video: {} },
+  { id: "sd43", label: "Retro 4:3 (640 × 480)", name: "Retro 4:3", video: { width: 640, height: 480, bitrateKbps: 1500 } },
+  { id: "720", label: "HD (1280 × 720)", name: "720p", video: { width: 1280, height: 720, bitrateKbps: 3000 } },
+  { id: "1080", label: "Full HD (1920 × 1080)", name: "1080p", video: { width: 1920, height: 1080, bitrateKbps: 6000 } },
+];
+
 const optNum = (s: string): number | null => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s));
 
+const defined = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+
 export function Streaming() {
+  const [prof, setProf] = useState(""); // the profile open on the Video & audio tab ("" = the default)
   const [lineupSort, setLineupSort] = useState<{ key: LineupSort; dir: "asc" | "desc" }>({ key: "number", dir: "asc" });
   const [tab, setTab] = useState<"server" | "av" | "upnext" | "guide" | "plex" | "lineup">("server");
   const [cfg, setCfg] = useState<NextConfig | null>(null);
@@ -204,6 +215,26 @@ export function Streaming() {
   const set = (patch: Partial<NextConfig>) => setCfg({ ...cfg, ...patch });
   const setV = (patch: Partial<NextConfig["video"]>) => setCfg({ ...cfg, video: { ...cfg.video, ...patch } });
   const setA = (patch: Partial<NextConfig["audio"]>) => setCfg({ ...cfg, audio: { ...cfg.audio, ...patch } });
+  // ---- profiles: `av` is what the Video & audio tab shows, the default's or a profile's
+  const profile = cfg.profiles.find((p) => p.id === prof);
+  const av = profile ? { video: { ...cfg.video, ...defined(profile.video) }, audio: { ...cfg.audio, ...defined(profile.audio) } } : cfg;
+  const setProfile = (patch: Partial<StreamProfile>) => set({ profiles: cfg.profiles.map((p) => (p.id === prof ? { ...p, ...patch } : p)) });
+  const pv = (patch: Partial<NextConfig["video"]>) => (profile ? setProfile({ video: { ...profile.video, ...patch } }) : setV(patch));
+  const pa = (patch: Partial<NextConfig["audio"]>) => (profile ? setProfile({ audio: { ...profile.audio, ...patch } }) : setA(patch));
+  const onProfile = channels.filter((c) => profile && c.meta?.profile === profile.id);
+  const addProfile = (from: string) => {
+    const st = STARTERS.find((x) => x.id === from)!, v = cfg.video, a = cfg.audio;
+    let name = st.name; for (let n = 2; cfg.profiles.some((p) => p.name === name); n++) name = `${st.name} ${n}`;
+    const id = `p-${Math.random().toString(36).slice(2, 10)}`;
+    set({ profiles: [...cfg.profiles, { id, name,
+      video: { width: v.width, height: v.height, codec: v.codec, bitrateKbps: v.bitrateKbps, tonemapAlgorithm: v.tonemapAlgorithm, scalingMode: v.scalingMode, deinterlace: v.deinterlace, frameRate: v.frameRate, scaleFlags: v.scaleFlags, ...st.video },
+      audio: { codec: a.codec, bitrateKbps: a.bitrateKbps, channels: a.channels, normalizeLoudness: a.normalizeLoudness } }] });
+    setProf(id);
+  };
+  const removeProfile = () => {
+    if (!profile || !window.confirm(`Delete the profile "${profile.name}"?${onProfile.length ? ` ${onProfile.length === 1 ? "The channel" : `The ${onProfile.length} channels`} using it go back to the default settings.` : ""}`)) return;
+    set({ profiles: cfg.profiles.filter((p) => p.id !== profile.id) }); setProf("");
+  };
   const setU = (patch: Partial<NextConfig["upNext"]>) => setCfg({ ...cfg, upNext: { ...cfg.upNext, ...patch } });
   const setG = (patch: Partial<NextConfig["guide"]>) => setCfg({ ...cfg, guide: { ...cfg.guide, ...patch } });
   const setS = (patch: Partial<NextConfig["session"]>) => setCfg({ ...cfg, session: { ...cfg.session, ...patch } });
@@ -357,25 +388,51 @@ export function Streaming() {
 
       {tab === "av" && <>
       <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
-        Every channel is converted to this one format as it streams, so TV apps always get the same picture size and sound.
+        Channels are converted to one format as they stream, so TV apps get a steady picture size and sound. Every channel uses the
+        default settings unless you give it a profile, e.g. a 640 × 480 one for retro channels.
         Click <b>Apply</b> and restart ErsatzTV next for a change to take effect.
       </p>
+      <div className="subtabs" style={{ marginTop: 0 }}>
+        <button className={!profile ? "active" : ""} onClick={() => setProf("")}>Default</button>
+        {cfg.profiles.map((p) => <button key={p.id} className={profile?.id === p.id ? "active" : ""} onClick={() => setProf(p.id)}>{p.name || "Unnamed profile"}</button>)}
+        <select value="" onChange={(e) => { if (e.target.value) addProfile(e.target.value); }} style={{ width: "auto" }} title="A second set of settings that some channels use" aria-label="Add a profile">
+          <option value="">+ Add profile…</option>
+          {STARTERS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+        </select>
+      </div>
+      {profile && (
+        <div className="form" style={{ marginTop: 0 }}>
+          <div className="row">
+            <label>Profile name<input value={profile.name} onChange={(e) => setProfile({ name: e.target.value })} /></label>
+            <button className="danger" style={{ alignSelf: "end" }} onClick={removeProfile}>Delete profile</button>
+          </div>
+          <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+            {onProfile.length ? <>Used by <b>{onProfile.map((c) => c.name).join(", ")}</b>. </> : <>No channel uses it yet. </>}
+            Click <b>Apply</b>, then pick it for a channel under <b>Channels → Channel settings → Streaming profile</b>.
+            {" "}<button className="ghost" onClick={() => navigate("channels")}>Go to Channels →</button>
+          </p>
+          <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+            After changing the width or height, rebuild the channels that use it: their overlays and up-next cards are drawn at the channel's size.
+          </p>
+        </div>
+      )}
       <div className="form" style={{ marginTop: 0 }}>
         <div className="row">
-          <label>Width<input type="number" value={cfg.video.width} onChange={(e) => setV({ width: num(e) })} /></label>
-          <label>Height<input type="number" value={cfg.video.height} onChange={(e) => setV({ height: num(e) })} /></label>
+          <label>Width<input type="number" value={av.video.width} onChange={(e) => pv({ width: num(e) })} /></label>
+          <label>Height<input type="number" value={av.video.height} onChange={(e) => pv({ height: num(e) })} /></label>
           <label>Video codec
-            <select value={cfg.video.codec} onChange={(e) => setV({ codec: e.target.value })}>
+            <select value={av.video.codec} onChange={(e) => pv({ codec: e.target.value })}>
               <option value="h264">H.264</option>
               <option value="hevc">HEVC (H.265)</option>
-              {!["h264", "hevc"].includes(cfg.video.codec) && <option value={cfg.video.codec}>{cfg.video.codec}</option>}
+              {!["h264", "hevc"].includes(av.video.codec) && <option value={av.video.codec}>{av.video.codec}</option>}
             </select>
           </label>
-          <label>Video kbps<input type="number" value={cfg.video.bitrateKbps} onChange={(e) => setV({ bitrateKbps: num(e) })} /></label>
+          <label>Video kbps<input type="number" value={av.video.bitrateKbps} onChange={(e) => pv({ bitrateKbps: num(e) })} /></label>
         </div>
         <div className="row">
           <label>Hardware acceleration
-            <select value={cfg.video.accel} onChange={(e) => setV({ accel: e.target.value })}>
+            <select value={profile && profile.video.accel === undefined ? "default" : av.video.accel} onChange={(e) => pv({ accel: e.target.value === "default" ? undefined : e.target.value })}>
+              {profile && <option value="default">Same as the default</option>}
               <option value="">Software (none)</option>
               <option value="cuda">NVIDIA (CUDA/NVENC)</option>
               <option value="qsv">Intel Quick Sync (QSV)</option>
@@ -387,35 +444,35 @@ export function Streaming() {
             </select>
           </label>
           <label title="Used by software, NVIDIA, Vulkan and VAAPI encoding. Quick Sync tone-maps on its own. Software has no bt2390 and uses ErsatzTV next's default instead.">HDR→SDR tonemap
-            <select value={cfg.video.tonemapAlgorithm} onChange={(e) => setV({ tonemapAlgorithm: e.target.value })}>
+            <select value={av.video.tonemapAlgorithm} onChange={(e) => pv({ tonemapAlgorithm: e.target.value })}>
               <option value="linear">linear</option><option value="mobius">mobius</option><option value="hable">hable</option><option value="reinhard">reinhard</option><option value="bt2390">bt2390</option>
             </select>
           </label>
           <label title="What happens when a video's shape doesn't match the width and height above, e.g. a widescreen show on a 4:3 channel. Each channel can pick its own on the Channels page.">Other shapes
-            <select value={cfg.video.scalingMode || "scale_and_pad"} onChange={(e) => setV({ scalingMode: e.target.value })}>
+            <select value={av.video.scalingMode || "scale_and_pad"} onChange={(e) => pv({ scalingMode: e.target.value })}>
               <option value="scale_and_pad">Fit, with black bars</option>
               <option value="crop">Fill, cutting off the edges</option>
               <option value="stretch">Stretch to fill</option>
             </select>
           </label>
         </div>
-        <GpuPicker video={cfg.video} setV={setV} />
+        {!profile && <GpuPicker video={av.video} setV={pv} />}
         <div className="row">
           <label title="Interlaced videos (DVDs, old TV recordings) show comb-like lines on movement until they're deinterlaced. Videos that aren't interlaced are left alone.">Interlaced videos
-            <select value={cfg.video.deinterlace ? "on" : ""} onChange={(e) => setV({ deinterlace: e.target.value === "on" })}>
+            <select value={av.video.deinterlace ? "on" : ""} onChange={(e) => pv({ deinterlace: e.target.value === "on" })}>
               <option value="">Leave as they are</option><option value="on">Deinterlace</option>
             </select>
           </label>
           <label title="Every channel sent at one frame rate, with frames dropped or repeated to match. Channels that pass videos through untouched keep each video's own rate.">Frame rate
-            <select value={cfg.video.frameRate ?? ""} onChange={(e) => setV({ frameRate: e.target.value })}>
+            <select value={av.video.frameRate ?? ""} onChange={(e) => pv({ frameRate: e.target.value })}>
               <option value="">Each video's own</option>
               <option value="24000/1001">23.976 (film)</option><option value="25">25 (PAL)</option><option value="30000/1001">29.97 (NTSC)</option>
               <option value="30">30</option><option value="50">50</option><option value="60000/1001">59.94</option><option value="60">60</option>
-              {cfg.video.frameRate && !["24000/1001", "25", "30000/1001", "30", "50", "60000/1001", "60"].includes(cfg.video.frameRate) && <option value={cfg.video.frameRate}>{cfg.video.frameRate}</option>}
+              {av.video.frameRate && !["24000/1001", "25", "30000/1001", "30", "50", "60000/1001", "60"].includes(av.video.frameRate) && <option value={av.video.frameRate}>{av.video.frameRate}</option>}
             </select>
           </label>
           <label title="How pictures are resized when it's done on the processor (software encoding, logos and overlays, some GPUs). Lanczos is the sharpest, Bilinear the fastest.">Resize quality
-            <select value={cfg.video.scaleFlags ?? ""} onChange={(e) => setV({ scaleFlags: e.target.value })}>
+            <select value={av.video.scaleFlags ?? ""} onChange={(e) => pv({ scaleFlags: e.target.value })}>
               <option value="">Bicubic (default)</option><option value="lanczos">Lanczos (sharpest)</option><option value="spline">Spline</option>
               <option value="bilinear">Bilinear (faster)</option><option value="fast_bilinear">Fast bilinear (fastest)</option>
             </select>
@@ -423,20 +480,20 @@ export function Streaming() {
         </div>
         <div className="row">
           <label>Audio codec
-            <select value={cfg.audio.codec} onChange={(e) => setA({ codec: e.target.value })}>
+            <select value={av.audio.codec} onChange={(e) => pa({ codec: e.target.value })}>
               <option value="aac">AAC</option>
               <option value="ac3">AC-3</option>
-              {!["aac", "ac3"].includes(cfg.audio.codec) && <option value={cfg.audio.codec}>{cfg.audio.codec}</option>}
+              {!["aac", "ac3"].includes(av.audio.codec) && <option value={av.audio.codec}>{av.audio.codec}</option>}
             </select>
           </label>
-          <label>Audio kbps<input type="number" value={cfg.audio.bitrateKbps} onChange={(e) => setA({ bitrateKbps: num(e) })} /></label>
-          <label>Channels<input type="number" value={cfg.audio.channels} onChange={(e) => setA({ channels: num(e) })} /></label>
+          <label>Audio kbps<input type="number" value={av.audio.bitrateKbps} onChange={(e) => pa({ bitrateKbps: num(e) })} /></label>
+          <label>Channels<input type="number" value={av.audio.channels} onChange={(e) => pa({ channels: num(e) })} /></label>
           <label className="switch" style={{ alignSelf: "end", paddingBottom: 8 }}>
-            <input type="checkbox" checked={cfg.audio.normalizeLoudness} onChange={(e) => setA({ normalizeLoudness: e.target.checked })} /> Normalize loudness
+            <input type="checkbox" checked={av.audio.normalizeLoudness} onChange={(e) => pa({ normalizeLoudness: e.target.checked })} /> Normalize loudness
           </label>
         </div>
         <ul className="muted" style={{ fontSize: 12, margin: "0 0 0 18px", padding: 0, lineHeight: 1.6 }}>
-          <li><b>Width / height:</b> the picture size every channel is sent at, e.g. 1920 × 1080 (1080p) or 1280 × 720 (720p).</li>
+          <li><b>Width / height:</b> the picture size channels are sent at, e.g. 1920 × 1080 (1080p) or 1280 × 720 (720p).</li>
           <li><b>Video kbps:</b> how much data a second of picture uses. Higher looks better but needs more network; 2000–4000 suits 720p, 4000–8000 suits 1080p.</li>
           <li><b>Codecs:</b> H.264 video and AAC audio play on everything. HEVC needs about half the data for the same picture but only newer TVs and apps play it; AC-3 (Dolby Digital) suits surround sound.</li>
           <li><b>Hardware acceleration:</b> lets the graphics card do the converting, which saves a lot of processor time. Check what works on this machine under Troubleshooting → System.</li>
@@ -449,11 +506,11 @@ export function Streaming() {
           <li><b>Normalize loudness:</b> evens out the volume between shows and commercials.</li>
         </ul>
       </div>
-      <h2>Fallback picture</h2>
+      {!profile && <><h2>Fallback picture</h2>
       <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>The default for every channel; a channel can pick its own under Channels → Channel settings.</p>
       <div className="form" style={{ marginTop: 0 }}>
         <FallbackPicker value={cfg.fallbackImage ?? "black"} onChange={(v) => set({ fallbackImage: v })} channel="" />
-      </div>
+      </div></>}
       </>}
 
       {tab === "upnext" && <>

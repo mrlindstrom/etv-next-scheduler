@@ -71,11 +71,12 @@ export class NextRunner {
   // ---- signature / preconditions -------------------------------------------
   private currentSig(): string {
     const metas = this.store.channelMetas().filter((m) => m.enabled)
-      .map((m) => ({ name: m.name, number: m.number, tvgId: m.tvgId, logo: m.logo, group: m.group, ...(m.encoding ? { enc: m.encoding } : {}), ...(m.fallbackImage ? { fb: m.fallbackImage } : {}) }))
+      .map((m) => ({ name: m.name, number: m.number, tvgId: m.tvgId, logo: m.logo, group: m.group, ...(m.encoding ? { enc: m.encoding } : {}), ...(m.fallbackImage ? { fb: m.fallbackImage } : {}), ...(m.profile ? { pr: m.profile } : {}) }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const nc = this.store.getNextConfig();
+    const used = new Set(metas.map((m) => m.pr)), profiles = nc.profiles.filter((p) => used.has(p.id)).map((p) => [p.id, p.video, p.audio]);
     // logo URLs are built from publicUrl (only part of the signature once set)
-    return JSON.stringify({ metas, port: nc.port, bind: nc.bindAddress, ff: [nc.ffmpegPath, nc.ffprobePath], v: nc.video, a: nc.audio, ...(nc.publicUrl ? { pub: nc.publicUrl } : {}), ...(nc.fallbackImage && nc.fallbackImage !== "black" ? { fb: nc.fallbackImage } : {}) });
+    return JSON.stringify({ metas, port: nc.port, bind: nc.bindAddress, ff: [nc.ffmpegPath, nc.ffprobePath], v: nc.video, a: nc.audio, ...(nc.publicUrl ? { pub: nc.publicUrl } : {}), ...(nc.fallbackImage && nc.fallbackImage !== "black" ? { fb: nc.fallbackImage } : {}), ...(profiles.length ? { pr: profiles } : {}) });
   }
   private binaryPath(): string { return abs(this.root, this.store.getNextConfig().binaryPath || (process.platform === "win32" ? "bin/ersatztv.exe" : "bin/ersatztv")); }
   private hasPlayouts(): boolean {
@@ -114,7 +115,7 @@ export class NextRunner {
       return `Fallback images need ErsatzTV next 0.2.4 or newer, and this build (${version}) won't play channels that use one. Use "Update" under Programs below, or set the fallback back to Black.`;
     }
     // newer streaming settings are left out of the configs when this build can't read them
-    const left = unsupportedSettings(this.store.getNextConfig(), supportedConfigMinor(this.store.getNextConfig(), this.root));
+    const left = unsupportedSettings(this.store.getNextConfig(), supportedConfigMinor(this.store.getNextConfig(), this.root), this.store.channelMetas());
     if (left.length) return `This ErsatzTV next build (${version}) can't use some of the streaming settings below, so they're left out: ${left.join("; ")}. Use "Update" under Programs below to install the latest release.`;
     return null;
   }

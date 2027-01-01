@@ -18,7 +18,8 @@ from your media library, along with the TV guide, and runs next for you.
   (always, every few minutes, or at a set point in each show).
   Share them with others: **Export…** saves overlays as one `.overlays.zip`
   with the images, videos, pictures and fonts they use, and **Import overlays…**
-  brings one in and puts each file where it belongs.
+  brings one in and puts each file where it belongs. The canvas can be 16:9, 4:3
+  or another shape, to match the channel.
 - **Ways to schedule a channel**: a block schedule (with legacy-style alternate
   schedules for certain days, months or dates), a weekly grid, commercial-break
   pods, movie channels, legacy-style YAML, a time-shifted copy of another channel,
@@ -28,6 +29,7 @@ from your media library, along with the TV guide, and runs next for you.
   cards with themes, and a scrolling guide channel.
 - **Runs ErsatzTV next for you**: installs and updates next and ErsatzTV's ffmpeg
   from GitHub, writes its lineup and channel configs, and keeps it running.
+  Streaming profiles give a channel its own size, bitrate, codec and sound.
 - **Plex Live TV & DVR**: acts as an HDHomeRun tuner, so Plex can watch and record
   your channels, with the guide included.
 - **Troubleshooting**: watch any channel in the browser, test plays, and check

@@ -13,12 +13,12 @@
 //     on channels right here
 // Builds render each overlay per programme (see src/overlays.ts).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, overlayAssetSrc, referenceFrameUrl, CHANNEL_LOGO, MATCH_PREFIX, type OverlayMedia, type SearchItem, type Overlay, type OverlayLayer, type OverlayField, type ChannelSummary, type LayerAnim, type OverlayFonts, type OverlaySeason } from "../api.js";
+import { api, overlayAssetSrc, referenceFrameUrl, CHANNEL_LOGO, MATCH_PREFIX, type NextConfig, type OverlayMedia, type SearchItem, type Overlay, type OverlayLayer, type OverlayField, type ChannelSummary, type LayerAnim, type OverlayFonts, type OverlaySeason } from "../api.js";
 import { PicturesCard, MatchImage, MatchProps } from "../OverlayPictures.js";
 import { LegacyImport, LegacyDesigner } from "../LegacyElements.js";
 import { SharePanel, ImportResult, downloadPack, readError } from "../OverlayShare.js";
 import { navigate } from "../nav.js";
-import { ANIM_TYPES, EASES, ANIM_STYLES, applyAnimStyle, layerState, layerStateAt, layerWindow, hasLayerTiming, fadeAt, animLengths, isAnimated, drawsLive, onlyFades, asFades, FULL, type AnimStep, type LayerState } from "../../../src/overlay-anim.js";
+import { SHAPES, shapeHeight, shapeOf, reshapeLayers, ANIM_TYPES, EASES, ANIM_STYLES, applyAnimStyle, layerState, layerStateAt, layerWindow, hasLayerTiming, fadeAt, animLengths, isAnimated, drawsLive, onlyFades, asFades, FULL, type AnimStep, type LayerState } from "../../../src/overlay-anim.js";
 
 const HOLIDAYS: [string, string][] = [
   ["christmas", "Christmas"], ["christmas_eve", "Christmas Eve"], ["halloween", "Halloween"], ["thanksgiving", "Thanksgiving"],
@@ -28,7 +28,7 @@ const HOLIDAYS: [string, string][] = [
 ];
 const HIDDEN: LayerState = { ...FULL, opacity: 0 };
 
-const AW = 1920, AH = 1080;
+const AW = 1920, AH = 1080; // the canvas; other shapes keep the width (shapeHeight)
 const SAFE = 0.05; // title-safe margin
 // channel kinds that don't schedule their own items, so overlays ticked for them aren't drawn
 const NO_OVERLAYS: Record<string, { short: string; long: string }> = {
@@ -155,6 +155,8 @@ export function Overlays() {
   const [usedBy, setUsedBy] = useState<Record<string, string[]>>({});
   const [channels, setChannels] = useState<ChannelSummary[]>([]);
   const [editing, setEditing] = useState<Overlay | null>(null);
+  const [stream, setStream] = useState<NextConfig | null>(null); // channel picture sizes
+  useEffect(() => { api.getNextConfig().then(setStream).catch(() => {}); }, []);
   const [error, setError] = useState("");
   const [picking, setPicking] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -195,7 +197,7 @@ export function Overlays() {
 
   if (editing?.legacy) return <LegacyDesigner key={editing.id} initial={editing} channels={channels} usedBy={usedBy}
     onClose={() => { setEditing(null); load(); }} onSaved={(o) => { setEditing(o); load(); }} onChannels={load} />;
-  if (editing) return <Designer key={editing.id || "new"} initial={editing} fields={fields} slots={slots} channels={channels} usedBy={usedBy}
+  if (editing) return <Designer key={editing.id || "new"} initial={editing} stream={stream} fields={fields} slots={slots} channels={channels} usedBy={usedBy}
     onClose={() => { setEditing(null); load(); }} onSaved={(o) => { setEditing(o); load(); }} onChannels={load} />;
 
   return (
@@ -222,7 +224,7 @@ export function Overlays() {
           <div className="pane-head"><b>{list?.length ? "Start from…" : "No overlays yet — start from one of these"}</b>{picking && !!list?.length && <button className="ghost" onClick={() => setPicking(false)}>Cancel</button>}</div>
           <p className="muted" style={{ margin: "2px 0 10px", fontSize: 13 }}>Every example is animated and fills in each show's details. Pick one and make it yours — colours, words, timing — or start blank.</p>
           <div className="ov-preset-grid">
-            <button className="ov-preset" onClick={() => { setPicking(false); setEditing({ id: "", ...PRESETS[0].make() }); }}>
+            <button className="ov-preset" onClick={() => { setPicking(false); const s = stream ? shapeOf(stream.video.width, stream.video.height) : "16:9"; setEditing({ id: "", ...PRESETS[0].make(), ...(s === "16:9" ? {} : { shape: s }) }); }}>
               <b>Blank</b><span className="muted">Start from nothing</span>
             </button>
           </div>
@@ -270,7 +272,8 @@ function Thumb({ o, vars }: { o: Overlay; vars: Record<string, string> }) {
   const ref = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.12);
   const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
-  useEffect(() => { if (ref.current) setScale(ref.current.clientWidth / AW); }, []);
+  const H = shapeHeight(o.shape);
+  useEffect(() => { if (ref.current) setScale(Math.min(ref.current.clientWidth / AW, ref.current.clientHeight / H)); }, [H]);
   useEffect(() => {
     const l = o.layers[0];
     if (o.anchor && o.layers.length === 1 && l?.type === "image") mediaSize(overlayAssetSrc(l.src), false).then((s) => setBox(anchorBox(o, s.w, s.h)));
@@ -281,17 +284,20 @@ function Thumb({ o, vars }: { o: Overlay; vars: Record<string, string> }) {
   const layers = box ? [{ ...o.layers[0], ...box }] : late == null ? o.layers : o.layers.filter((l) => { const w = layerWindow(l, showMs); return late >= w.start && late < w.end; });
   return (
     <div ref={ref} className="ov-thumb">
-      {layers.map((l, i) => <LayerView key={i} l={l} scale={scale} vars={vars} />)}
+      <div style={{ position: "absolute", left: "50%", top: "50%", width: AW * scale, height: H * scale, transform: "translate(-50%, -50%)", overflow: "hidden", ...(H === AH ? {} : { outline: "1px dashed rgba(255,255,255,.25)" }) }}>
+        {layers.map((l, i) => <LayerView key={i} l={l} scale={scale} vars={vars} />)}
+      </div>
     </div>
   );
 }
 
 // ---- designer -----------------------------------------------------------------
-function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, onChannels }: {
-  initial: Overlay; fields: OverlayField[]; slots: string[]; channels: ChannelSummary[]; usedBy: Record<string, string[]>;
+function Designer({ initial, stream, fields, slots, channels, usedBy, onClose, onSaved, onChannels }: {
+  initial: Overlay; stream: NextConfig | null; fields: OverlayField[]; slots: string[]; channels: ChannelSummary[]; usedBy: Record<string, string[]>;
   onClose: () => void; onSaved: (o: Overlay) => void; onChannels: () => void;
 }) {
   const [ov, setOv] = useState<Overlay>(initial);
+  const H = shapeHeight(ov.shape), screen = { top: 0, bottom: H };
   const [sel, setSel] = useState<number | null>(initial.layers.length ? initial.layers.length - 1 : null);
   const [dirty, setDirty] = useState(!initial.id);
   const [busy, setBusy] = useState(false);
@@ -334,7 +340,7 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
     return () => cancelAnimationFrame(raf);
   }, [playing, motionLayers, timed, showMs]);
   const tlState = (l: Layer, tt: number): LayerState => {
-    const s = layerStateAt(M(l), tt, showMs, animLengths(motionLayers).outMs);
+    const s = layerStateAt(M(l), tt, showMs, animLengths(motionLayers).outMs, screen);
     const env = isAnimated(motionLayers) ? 1 : fadeAt(tt, showMs, ov.fadeSeconds);
     return env < 1 ? { ...s, opacity: s.opacity * env } : s;
   };
@@ -348,7 +354,7 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
   };
   const stateOf = (l: Layer): LayerState => {
     if (frame === "hidden") return HIDDEN;
-    if (frame) return frame.phase === "tl" ? tlState(l, frame.t) : layerState(M(l), frame.phase, frame.t);
+    if (frame) return frame.phase === "tl" ? tlState(l, frame.t) : layerState(M(l), frame.phase, frame.t, screen);
     const lm = linkedMs();
     return lm != null ? tlState(l, lm) : FULL;
   };
@@ -435,8 +441,8 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
 
   // ---- adding things ----
   const addText = (text = "Your text — click a field on the right to add show details") =>
-    addLayer({ type: "text", x: 160, y: 820, w: 900, h: 70, text, size: 48, bold: true, color: "#ffffff", shadow: true });
-  const addBox = () => addLayer({ type: "box", x: 120, y: 820, w: 900, h: 160, color: "#111827", radius: 12, opacity: 85 });
+    addLayer({ type: "text", x: 160, y: Math.max(0, H - 260), w: 900, h: 70, text, size: 48, bold: true, color: "#ffffff", shadow: true });
+  const addBox = () => addLayer({ type: "box", x: 120, y: Math.max(0, H - 260), w: 900, h: 160, color: "#111827", radius: 12, opacity: 85 });
   const addFile = async (file: File, at?: { x: number; y: number }) => {
     setBusy(true); setMsg("Uploading…");
     try {
@@ -445,7 +451,7 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
       const video = r.kind === "video";
       const s = await mediaSize(overlayAssetSrc(r.src), video);
       const w = Math.min(s.w, video ? 640 : 480), h = Math.round((w * s.h) / s.w);
-      const x = Math.round(Math.max(0, Math.min(AW - w, (at?.x ?? AW / 2) - w / 2))), y = Math.round(Math.max(0, Math.min(AH - h, (at?.y ?? AH / 2) - h / 2)));
+      const x = Math.round(Math.max(0, Math.min(AW - w, (at?.x ?? AW / 2) - w / 2))), y = Math.round(Math.max(0, Math.min(H - h, (at?.y ?? H / 2) - h / 2)));
       addLayer(video ? { type: "video", src: r.src, x, y, w, h } : { type: "image", src: r.src, x, y, w, h });
       setMsg("");
     } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
@@ -483,7 +489,7 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
   // ---- dragging / resizing with snapping ----
   const drag = useRef<{ i: number; handle: Handle | null; sx: number; sy: number; orig: Layer; moved: boolean } | null>(null);
   const snapTargets = (skip: number) => {
-    const xs = [0, AW / 2, AW, AW * SAFE, AW * (1 - SAFE)], ys = [0, AH / 2, AH, AH * SAFE, AH * (1 - SAFE)];
+    const xs = [0, AW / 2, AW, AW * SAFE, AW * (1 - SAFE)], ys = [0, H / 2, H, H * SAFE, H * (1 - SAFE)];
     ov.layers.forEach((l, k) => { if (k !== skip) { xs.push(l.x, l.x + l.w / 2, l.x + l.w); ys.push(l.y, l.y + l.h / 2, l.y + l.h); } });
     return { xs, ys };
   };
@@ -596,6 +602,14 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
   };
 
   const on = new Set(usedBy[ov.id] ?? []);
+  const setShape = (id: string) => change((o) => ({ ...o, shape: id === "16:9" ? undefined : id, anchor: undefined, layers: reshapeLayers(o.layers, o.shape, id) }));
+  const shape = ov.shape ?? "16:9";
+  // channels it's on whose picture isn't the canvas's shape, by shape
+  const others = new Map<string, string[]>();
+  if (stream) for (const c of channels) if (on.has(c.name)) {
+    const v = { ...stream.video, ...(stream.profiles ?? []).find((p) => p.id === c.meta?.profile)?.video };
+    const s = shapeOf(v.width, v.height); if (s !== shape) others.set(s, [...(others.get(s) ?? []), c.name]);
+  }
   const toggleChannel = async (name: string, show: boolean) => {
     const meta = channels.find((c) => c.name === name)?.meta;
     const cur = meta?.overlays ?? [];
@@ -631,13 +645,16 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
             <button onClick={() => addText()}>T Text</button>
             <button onClick={() => fileRef.current?.click()} disabled={busy}>▣ Image or video</button>
             <button onClick={addBox}>■ Box</button>
-            <button onClick={() => addLayer({ type: "image", src: CHANNEL_LOGO, x: 1600, y: 860, w: 220, h: 220 })} title="Each channel shows its own logo here">◎ Channel logo</button>
-            <button onClick={() => addLayer({ type: "image", src: `${MATCH_PREFIX}{{next_show}}`, x: 1180, y: 700, w: 400, h: 225 })} title="A picture from the pictures folder, picked by a show detail (e.g. the next show's name)">🖼 Picture by show</button>
+            <button onClick={() => addLayer({ type: "image", src: CHANNEL_LOGO, x: 1600, y: Math.max(0, H - 220), w: 220, h: 220 })} title="Each channel shows its own logo here">◎ Channel logo</button>
+            <button onClick={() => addLayer({ type: "image", src: `${MATCH_PREFIX}{{next_show}}`, x: 1180, y: Math.max(0, H - 380), w: 400, h: 225 })} title="A picture from the pictures folder, picked by a show detail (e.g. the next show's name)">🖼 Picture by show</button>
             <input ref={fileRef} type="file" accept="image/*,video/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) addFile(f); e.target.value = ""; }} />
           </div>
           <div className="ov-viewbar">
             <div className="ov-viewbar-group">
               <label className="ov-inline"><input type="checkbox" checked={showSamples} onChange={(e) => setShowSamples(e.target.checked)} /> Sample values</label>
+              <select className="ov-bg" value={shape} onChange={(e) => setShape(e.target.value)} title="The canvas's shape. Pick your channel's, so what you see here is where it lands on air. On channels of another shape the whole canvas is fitted in the middle.">
+                {[...SHAPES, ...(SHAPES.some((s) => s.id === shape) ? [] : [{ id: shape, label: `Canvas ${shape}` }]), ...[...others.keys()].filter((k) => k !== shape && !SHAPES.some((s) => s.id === k)).map((k) => ({ id: k, label: `Canvas ${k}` }))].map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
               <select className="ov-bg" value={bg} onChange={(e) => setBg(e.target.value as any)} title="Canvas background">
                 <option value="dark">Dark background</option><option value="light">Light background</option><option value="check">Checkerboard</option>
               </select>
@@ -669,7 +686,13 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
               {refErr && <span className="err">{refErr}</span>}
             </div>
           )}
-          <div ref={stageRef} className={`ov-stage bg-${bg}${dropHint ? " drop" : ""}`}
+          {[...others].map(([s, names]) => (
+            <p key={s} className="muted" style={{ fontSize: 12, margin: "0 0 8px" }}>
+              {names.join(", ")} {names.length === 1 ? "has" : "have"} a {s} picture, and this canvas is {shape}. {ov.shape ? "There the whole canvas is fitted in the middle of the screen." : "There things can land a little lower than shown here."}
+              {" "}<button className="ghost" style={{ padding: "0 6px", fontSize: 12 }} onClick={() => setShape(s)}>Switch the canvas to {s}</button>
+            </p>
+          ))}
+          <div ref={stageRef} className={`ov-stage bg-${bg}${dropHint ? " drop" : ""}`} style={{ aspectRatio: `${AW} / ${H}`, maxWidth: H > AH ? `calc(78vh * ${(AW / H).toFixed(4)})` : undefined, margin: "0 auto" }}
             onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerDown={() => setSel(null)}
             onDragOver={(e) => { e.preventDefault(); setDropHint(true); }} onDragLeave={() => setDropHint(false)}
             onDrop={(e) => {
@@ -886,7 +909,7 @@ function Designer({ initial, fields, slots, channels, usedBy, onClose, onSaved, 
             )}
           </div>
 
-          {L && sel != null && <LayerProps l={L} i={sel} setLayer={setLayer} textRef={textRef} onReplace={(f) => replaceFile(sel, f)} onDuplicate={() => duplicate(sel)} onDelete={() => removeLayer(sel)} fields={fields} slots={slots} vars={vars} timedMode={timedMode} showMs={showMs} />}
+          {L && sel != null && <LayerProps H={H} l={L} i={sel} setLayer={setLayer} textRef={textRef} onReplace={(f) => replaceFile(sel, f)} onDuplicate={() => duplicate(sel)} onDelete={() => removeLayer(sel)} fields={fields} slots={slots} vars={vars} timedMode={timedMode} showMs={showMs} />}
 
           <div className="meta-card">
             <b>Show details you can use</b>
@@ -1034,8 +1057,8 @@ function LayerView({ l, scale, vars, inner, chars = 1 }: { l: Layer; scale: numb
   );
 }
 
-function LayerProps({ l, i, setLayer, textRef, onReplace, onDuplicate, onDelete, fields, slots, vars, timedMode, showMs }: {
-  l: Layer; i: number; setLayer: (i: number, p: Partial<Layer>) => void; textRef: React.RefObject<HTMLTextAreaElement>;
+function LayerProps({ H, l, i, setLayer, textRef, onReplace, onDuplicate, onDelete, fields, slots, vars, timedMode, showMs }: {
+  H: number; l: Layer; i: number; setLayer: (i: number, p: Partial<Layer>) => void; textRef: React.RefObject<HTMLTextAreaElement>;
   onReplace: (f: File) => void; onDuplicate: () => void; onDelete: () => void;
   fields: OverlayField[]; slots: string[]; vars: Record<string, string>; timedMode: boolean; showMs: number;
 }) {
@@ -1146,11 +1169,11 @@ function LayerProps({ l, i, setLayer, textRef, onReplace, onDuplicate, onDelete,
       <label>Layer opacity: {l.opacity ?? 100}%<input type="range" min={0} max={100} value={l.opacity ?? 100} onChange={(e) => set({ opacity: Number(e.target.value) })} /></label>
       <details>
         <summary className="muted">Position & size</summary>
-        <div className="ov-grid2">{n("x", "X", -AW)}{n("y", "Y", -AH)}</div>
+        <div className="ov-grid2">{n("x", "X", -AW)}{n("y", "Y", -H)}</div>
         <div className="ov-grid2">{n("w", "Width", 1)}{n("h", "Height", 1)}</div>
         <div className="ov-seg" style={{ marginTop: 6 }}>
           <button onClick={() => set({ x: Math.round((AW - l.w) / 2) })}>Centre across</button>
-          <button onClick={() => set({ y: Math.round((AH - l.h) / 2) })}>Centre down</button>
+          <button onClick={() => set({ y: Math.round((H - l.h) / 2) })}>Centre down</button>
         </div>
       </details>
     </div>
